@@ -6,6 +6,9 @@ import { RequireWallet } from "@/components/wallet/require-wallet";
 import { useWallet } from "@/components/wallet/wallet-provider";
 import type { WalletView } from "@/components/wallet/types";
 import { PageHeader, SectionTitle } from "@/components/shared/page-header";
+import { Badge } from "@/components/ui/badge";
+import { useCorridors } from "@/components/landing/live-corridors";
+import { fmtRate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -57,9 +60,15 @@ function Form({ v }: { v: WalletView }) {
   const [cost, setCost] = useState<{ lines: QuoteLine[]; balances: QuoteLine[] } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const duration = DURATIONS.find((d) => d.h === hours)?.label ?? "";
+  const { data: live } = useCorridors();
+  const estimate = live?.availability.find((a) => a.corridorId === v.prefs.corridorId)?.indicativeRate ?? null;
+  const approx = (usdt: string) => (estimate && Number(usdt) > 0 ? `≈ ${fmtRate(Number(usdt) * estimate)} ${sym} at today's estimated rate` : null);
+  const currency = v.corridor ? `${sym} (${v.corridor.currencyName})` : sym;
 
   async function review() {
     setErr(null);
+    const problem = checkInputs({ floor, min, max, cap, budget: v.services.verification ? budget : "0" });
+    if (problem) return setErr(problem);
     try {
       await savePrefs({ corridorId: v.prefs.corridorId, rateFloor: floor.trim(), autoConvert: true, minConvertAmount: min, maxConvertAmount: max, allowPartial: partial, notifyEmail: v.prefs.notifyEmail });
     } catch (e) {
@@ -129,115 +138,187 @@ function Form({ v }: { v: WalletView }) {
     return { amount: total ? `${Number(total[1]).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${total[2]}` : l ? `${fmt(l.needed, bal?.decimals)} ${bal?.symbol ?? ""}` : "—", balance: bal ? `${fmt(bal.balance, bal.decimals)} ${bal.symbol}` : "—", ok: cost ? cost.balances.every((b) => b.sufficient) : false };
   })();
 
-  if (stage !== "form" && prep)
+  if (stage !== "form" && prep) {
+    const expires = new Date(prep.expiry * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
     return (
-      <>
-        <PageHeader eyebrow="Review" title="Check before you approve">Here&apos;s exactly what you&apos;re allowing. You confirm once with Face ID, your fingerprint or your device PIN.</PageHeader>
-        <div className="grid gap-10 lg:grid-cols-[1.2fr_1fr]">
-          <ul className="divide-y rule border-y rule text-[15px]">
-            <li className="py-4">monera can convert up to <strong>{cap} USDT per {period}</strong>.</li>
-            <li className="py-4">It converts into <strong>{sym}</strong>, only through the Textile exchange.</li>
-            <li className="py-4">{floor ? <>If the exchange rate falls below <strong>{floor} {sym} per USDT</strong>, monera waits.</> : "It accepts any confirmed exchange rate."}</li>
-            <li className="py-4">Each conversion is between <strong>{min} and {max} USDT</strong>{partial ? "; it may convert part of your balance if that's all that can be exchanged." : "."}</li>
-            <li className="py-4">It can spend up to <strong>{budget || "0"} USDT</strong> in total on verification services.</li>
-            <li className="py-4">Automatic conversion stays on for <strong>{duration}</strong>.</li>
-            <li className="py-4">It <strong>can&apos;t</strong> send your money to anyone, change these limits or touch your passkey.</li>
-            <li className="py-4">You can stop automatic conversion whenever you want. Your wallet keeps receiving payments either way.</li>
-          </ul>
-          <div className="space-y-5">
-            <div className="border-y rule py-4 text-sm">
-              <p className="text-xs uppercase tracking-[0.14em] text-ink-muted">One-time setup fee</p>
-              <div className="mt-2 flex justify-between"><span className="text-ink-muted">Fee</span><span className="font-mono">{cost ? fee.amount : err ? "Unavailable" : "Checking…"}</span></div>
-              <div className="mt-1 flex justify-between"><span className="text-ink-muted">You have</span><span className={`font-mono ${cost && !fee.ok ? "text-danger" : ""}`}>{fee.balance}</span></div>
-              <p className="mt-2 text-xs text-ink-muted">Paid in CELO, the Celo network&apos;s own currency, to record monera&apos;s limited access on the network.</p>
-            </div>
-            {cost && !fee.ok && <Notice tone="warn" title="Add CELO first">Send CELO on the Celo network to your wallet address, then come back and review again.</Notice>}
-            <div className="flex flex-wrap gap-3">
-              <Button size="lg" onClick={approve} disabled={stage === "signing" || stage === "verifying" || !cost || !fee.ok}>
-                {stage === "signing" ? "Approve on your device…" : stage === "verifying" ? "Confirming on Celo…" : "Approve"}
-              </Button>
-              <Button size="lg" variant="outline" disabled={stage === "signing" || stage === "verifying"} onClick={() => { setStage("form"); setPrep(null); setCost(null); }}>Change limits</Button>
-            </div>
-            {err && <Notice tone="danger">{err}</Notice>}
-            <details className="text-xs text-ink-muted">
-              <summary className="cursor-pointer">Technical details</summary>
-              <div className="mt-2 space-y-1 break-all font-mono">
-                <p>session key: {prep.sessionAddress}</p>
-                <p>expiry (unix): {prep.expiry}</p>
-                {prep.permissions.calls.map((c, i) => <p key={i}>call: {"to" in c ? c.to : "*"} {"signature" in c && c.signature ? c.signature : "(any function)"}</p>)}
-                {prep.permissions.spend.map((s, i) => <p key={i}>spend limit: {s.limit} atomic {s.token} per {s.period}</p>)}
-              </div>
-            </details>
+      <div className="mx-auto max-w-2xl">
+        <PageHeader eyebrow="Review" title="Check before you turn it on">This is exactly what you&apos;re allowing. Nothing changes until you confirm with Face ID, your fingerprint or your device PIN.</PageHeader>
+
+        <dl className="divide-y rule border-y rule text-[15px]">
+          <Row k="You receive" v="USDT on the Celo network" />
+          <Row k="monera converts it into" v={currency} />
+          <Row k="The lowest exchange rate you'll accept" v={floor ? `${fmtRate(Number(floor))} ${sym} per 1 USDT` : "Any confirmed rate"} note={floor ? "If the confirmed rate is lower, monera waits." : undefined} />
+          <Row k="Only converts when you have at least" v={`${min} USDT`} />
+          <Row k="The most it converts at once" v={`${max} USDT`} />
+          <Row k="Partial conversions" v={partial ? "Allowed" : "Not allowed"} note={partial ? "If only part can be exchanged, that part is converted now and the rest later." : "monera waits until the full amount can be exchanged."} />
+          <Row k="Automatic conversion expires" v={expires} note={`After ${duration}. You can stop it sooner.`} />
+          <Row k="The most your wallet lets monera convert" v={`${cap} USDT per ${period}`} note="Your wallet itself refuses anything above this. Network fees count toward it." badge />
+          {v.services.verification && <Row k="Extra transaction checks" v={`Up to ${budget || "0"} USDT in total`} note="Small paid checks before converting. monera keeps track of this budget." />}
+        </dl>
+
+        <div className="mt-8 grid gap-8 sm:grid-cols-2">
+          <div>
+            <SectionTitle>monera can&apos;t</SectionTitle>
+            <ul className="space-y-2 text-sm text-ink-muted">
+              <li>Send your money to anyone.</li>
+              <li>Go above the limits above or change them.</li>
+              <li>Use your passkey or open your wallet.</li>
+            </ul>
+          </div>
+          <div>
+            <SectionTitle>You stay in control</SectionTitle>
+            <ControlList />
           </div>
         </div>
-      </>
+
+        <div className="mt-8 border-y rule py-4 text-sm">
+          <p className="text-xs uppercase tracking-[0.14em] text-ink-muted">One-time setup fee</p>
+          <div className="mt-2 flex justify-between gap-4"><span className="text-ink-muted">Fee</span><span className="font-mono">{cost ? fee.amount : err ? "Unavailable" : "Checking…"}</span></div>
+          <div className="mt-1 flex justify-between gap-4"><span className="text-ink-muted">You have</span><span className={`font-mono ${cost && !fee.ok ? "text-danger" : ""}`}>{fee.balance}</span></div>
+          <p className="mt-2 text-xs text-ink-muted">Paid in CELO, the Celo network&apos;s own currency, to record monera&apos;s limited access on the network.</p>
+        </div>
+        {cost && !fee.ok && <Notice tone="warn" title="Add CELO first" className="mt-4">Send CELO on the Celo network to your wallet address, then come back and review again.</Notice>}
+
+        <div className="mt-8 flex flex-col gap-3 sm:flex-row">
+          <Button size="lg" className="w-full sm:w-auto" onClick={approve} disabled={stage === "signing" || stage === "verifying" || !cost || !fee.ok}>
+            {stage === "signing" ? "Confirm on your device…" : stage === "verifying" ? "Confirming on Celo…" : "Confirm and turn on"}
+          </Button>
+          <Button size="lg" variant="outline" className="w-full sm:w-auto" disabled={stage === "signing" || stage === "verifying"} onClick={() => { setStage("form"); setPrep(null); setCost(null); }}>Change settings</Button>
+        </div>
+        {err && <Notice tone="danger" className="mt-4">{err}</Notice>}
+
+        <details className="mt-8 text-xs text-ink-muted">
+          <summary className="cursor-pointer">Technical details</summary>
+          <div className="mt-2 space-y-1 break-all font-mono">
+            <p>session key: {prep.sessionAddress}</p>
+            <p>expiry (unix): {prep.expiry}</p>
+            {prep.permissions.calls.map((c, i) => <p key={i}>call: {"to" in c ? c.to : "*"} {"signature" in c && c.signature ? c.signature : "(any function)"}</p>)}
+            {prep.permissions.spend.map((s, i) => <p key={i}>spend limit: {s.limit} atomic {s.token} per {s.period}</p>)}
+          </div>
+        </details>
+      </div>
     );
+  }
 
   return (
-    <>
-      <PageHeader eyebrow="Automatic conversion" title="Choose your conversion limits">You decide how much monera can convert, at what rate, and for how long.</PageHeader>
-      <div className="grid gap-10 lg:grid-cols-2">
-        <section className="space-y-6">
-          <SectionTitle>How much</SectionTitle>
-          <Field id="cap" label="Maximum amount monera can convert" help={`monera can convert up to ${cap || "…"} USDT per ${period}. Network fees come out of this amount too.`}>
-            <div className="flex gap-2">
-              <Input id="cap" inputMode="decimal" value={cap} onChange={(e) => setCap(e.target.value.trim())} />
-              <span className="self-center text-sm text-ink-muted">USDT</span>
-            </div>
-          </Field>
-          <Field label="How often that limit applies" help="The limit resets at the start of each day or week (UTC).">
-            <div className="flex gap-2">
-              {(["day", "week"] as const).map((p) => <Button key={p} size="sm" type="button" variant={period === p ? "dark" : "outline"} onClick={() => setPeriod(p)}>Per {p}</Button>)}
-            </div>
-          </Field>
-          <Field label="How long automatic conversion stays on" help={`Automatic conversion stays on for ${duration}. You can stop it sooner.`}>
-            <div className="flex gap-2">
-              {DURATIONS.map((d) => <Button key={d.h} size="sm" type="button" variant={hours === d.h ? "dark" : "outline"} onClick={() => setHours(d.h)}>{d.label}</Button>)}
-            </div>
-          </Field>
-          <Field id="budget" label="Budget for verification services" help={v.services.verification ? "Before converting, monera can pay a small fee (0.01 USDT) for a safety check. This is the most it can spend on these in total." : "Paid safety checks aren't available on this site yet, so this can stay at 0."}>
-            <div className="flex gap-2">
-              <Input id="budget" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value.trim())} />
-              <span className="self-center text-sm text-ink-muted">USDT</span>
-            </div>
-          </Field>
-        </section>
-        <section className="space-y-6">
-          <SectionTitle>When to convert</SectionTitle>
-          <Field id="floor" label={`Minimum exchange rate (${sym} per USDT)`} help="If the exchange rate falls below your minimum, monera waits. Leave empty to accept any confirmed rate.">
-            <Input id="floor" inputMode="decimal" placeholder="No minimum" value={floor} onChange={(e) => setFloor(e.target.value.trim())} />
-          </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field id="min" label="Minimum per conversion" help="monera waits until you have at least this much.">
-              <Input id="min" inputMode="decimal" value={min} onChange={(e) => setMin(e.target.value.trim())} />
-            </Field>
-            <Field id="max" label="Maximum per conversion" help="Larger balances are converted in steps.">
-              <Input id="max" inputMode="decimal" value={max} onChange={(e) => setMax(e.target.value.trim())} />
-            </Field>
-          </div>
-          <div className="flex items-start justify-between gap-6">
-            <div>
-              <p className="text-sm font-medium">Allow partial conversions</p>
-              <p className="mt-0.5 text-xs text-ink-muted">If only part of your balance can be exchanged right now, convert that part and the rest later.</p>
-            </div>
-            <Switch checked={partial} onChange={setPartial} label="Allow partial conversions" />
-          </div>
-          <div className="pt-2">
-            <Button size="lg" className="w-full sm:w-auto" onClick={review}>Review</Button>
-            {err && <Notice tone="danger" className="mt-4">{err}</Notice>}
-          </div>
-        </section>
+    <div className="mx-auto max-w-2xl">
+      <PageHeader eyebrow="Automatic conversion" title="Choose your conversion limits">Set the conditions monera must meet before it converts. You&apos;ll see a summary to check before anything is turned on.</PageHeader>
+
+      <div className="mb-10 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 border-b rule pb-5">
+        <p className="text-[15px] text-charcoal">You receive <strong>USDT</strong>. monera converts it into <strong>{currency}</strong>.</p>
+        <Link href="/settings" className="text-sm text-teal-700 underline underline-offset-4">Change currency</Link>
+        <p className="w-full text-sm text-ink-muted">{estimate ? <>Today&apos;s estimated rate: 1 USDT ≈ <span className="font-medium text-charcoal">{fmtRate(estimate)}</span> {sym}. The exact rate is confirmed at the moment of each conversion.</> : "Checking today's estimated rate…"}</p>
       </div>
-    </>
+
+      <section aria-labelledby="when" className="space-y-8">
+        <h2 id="when" className="text-lg font-semibold text-petrol">When monera converts</h2>
+        <Field id="floor" label="The lowest exchange rate you'll accept" help="If the confirmed rate is lower than this, monera waits and checks again later. Leave it empty to accept any confirmed rate." unit={`${sym} per 1 USDT`}>
+          <Input id="floor" inputMode="decimal" placeholder="No minimum" value={floor} onChange={(e) => setFloor(e.target.value.trim())} />
+        </Field>
+        <Field id="min" label="Only convert when you have at least this amount" help="Smaller balances wait until more USDT arrives. The exchange can't convert less than 1 USDT." unit="USDT" extra={approx(min)}>
+          <Input id="min" inputMode="decimal" value={min} onChange={(e) => setMin(e.target.value.trim())} />
+        </Field>
+        <Field id="max" label="The most monera can convert at once" help="If you have more than this, monera converts it in several steps." unit="USDT" extra={approx(max)}>
+          <Input id="max" inputMode="decimal" value={max} onChange={(e) => setMax(e.target.value.trim())} />
+        </Field>
+        <div className="flex items-start justify-between gap-6">
+          <div>
+            <p className="text-sm font-medium text-charcoal" id="partial-label">Convert whatever amount is available, even if the full amount cannot be exchanged</p>
+            <p className="mt-1 text-sm text-ink-muted">{partial ? "On: if the exchange can only take part of your balance, monera converts that part now and tries the rest later." : "Off: monera waits until the full amount can be exchanged at once."}</p>
+          </div>
+          <Switch checked={partial} onChange={setPartial} label="Convert whatever amount is available, even if the full amount cannot be exchanged" />
+        </div>
+      </section>
+
+      <section aria-labelledby="wallet-limits" className="mt-12 space-y-8 border-t rule pt-10">
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 id="wallet-limits" className="text-lg font-semibold text-petrol">Limits your wallet enforces</h2>
+          <Badge tone="petrol">Your wallet</Badge>
+        </div>
+        <p className="-mt-5 text-sm text-ink-muted">These are written into your wallet on the Celo network. Your wallet refuses anything outside them, even if monera asked.</p>
+        <Field id="cap" label={`The most monera can convert in total, per ${period}`} help={`Across all conversions, monera can't convert more than ${cap || "this"} USDT per ${period}. Small network fees count toward it. The limit resets at the start of each ${period} (UTC).`} unit="USDT" extra={approx(cap)}>
+          <Input id="cap" inputMode="decimal" value={cap} onChange={(e) => setCap(e.target.value.trim())} />
+        </Field>
+        <div className="-mt-4 flex gap-2" role="group" aria-label="Limit period">
+          {(["day", "week"] as const).map((p) => <Button key={p} size="sm" type="button" variant={period === p ? "dark" : "outline"} aria-pressed={period === p} onClick={() => setPeriod(p)}>Per {p}</Button>)}
+        </div>
+        <div>
+          <p className="text-sm font-medium text-charcoal">How long automatic conversion stays on</p>
+          <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Duration">
+            {DURATIONS.map((d) => <Button key={d.h} size="sm" type="button" variant={hours === d.h ? "dark" : "outline"} aria-pressed={hours === d.h} onClick={() => setHours(d.h)}>{d.label}</Button>)}
+          </div>
+          <p className="mt-2 text-sm text-ink-muted">After {duration}, monera can no longer convert until you turn it on again. You can stop it sooner.</p>
+        </div>
+      </section>
+
+      {v.services.verification && (
+        <section aria-labelledby="checks" className="mt-12 space-y-8 border-t rule pt-10">
+          <h2 id="checks" className="text-lg font-semibold text-petrol">Extra transaction checks</h2>
+          <Field id="budget" label="The most monera can spend on extra checks, in total" help="Before converting, monera can pay a small fee (0.01 USDT) for an independent check of the exchange contracts and tokens. Set 0 to skip these checks." unit="USDT">
+            <Input id="budget" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value.trim())} />
+          </Field>
+        </section>
+      )}
+
+      <section aria-labelledby="control" className="mt-12 border-t rule pt-10">
+        <h2 id="control" className="text-lg font-semibold text-petrol">You stay in control</h2>
+        <div className="mt-3"><ControlList /></div>
+      </section>
+
+      <div className="mt-10">
+        <Button size="lg" className="w-full sm:w-auto" onClick={review}>Review before turning on</Button>
+        {err && <Notice tone="danger" className="mt-4">{err}</Notice>}
+      </div>
+    </div>
   );
 }
 
-function Field({ id, label, help, children }: { id?: string; label: string; help: string; children: React.ReactNode }) {
+/** Plain checks before calling the server, so mistakes are explained in words. The server still enforces its own rules. */
+function checkInputs(i: { floor: string; min: string; max: string; cap: string; budget: string }): string | null {
+  const num = (x: string) => (/^\d+(\.\d+)?$/.test(x) ? Number(x) : NaN);
+  if (i.floor && !(num(i.floor) > 0)) return "The lowest exchange rate must be a number, like 1400, or left empty.";
+  if (!(num(i.min) >= 1)) return "The minimum amount must be at least 1 USDT.";
+  if (!(num(i.max) > 0)) return "Enter the most monera can convert at once, in USDT.";
+  if (num(i.min) > num(i.max)) return "The minimum amount can't be more than the most monera converts at once.";
+  if (!(num(i.cap) >= 1)) return "Your wallet's total limit must be at least 1 USDT.";
+  if (num(i.min) > num(i.cap)) return "Your wallet's total limit is below your minimum amount, so monera could never convert. Raise the total limit or lower the minimum.";
+  if (i.budget && !(num(i.budget) >= 0)) return "The extra checks budget must be a number of USDT, or 0.";
+  return null;
+}
+
+function ControlList() {
+  return (
+    <ul className="space-y-2 text-sm text-ink-muted">
+      <li>You can change these settings or stop automatic conversion at any time.</li>
+      <li>monera only converts when every condition you set is met.</li>
+      <li>You keep receiving payments whether automatic conversion is on or off.</li>
+      <li>Stopping it doesn&apos;t reverse conversions that have already happened.</li>
+    </ul>
+  );
+}
+
+function Field({ id, label, help, unit, extra, children }: { id: string; label: string; help: string; unit: string; extra?: string | null; children: React.ReactNode }) {
   return (
     <div>
-      <Label htmlFor={id}>{label}</Label>
-      <div className="mt-1.5">{children}</div>
-      <p className="mt-1.5 text-xs text-ink-muted">{help}</p>
+      <Label htmlFor={id} className="text-sm font-medium text-charcoal">{label}</Label>
+      <div className="mt-2 flex items-center gap-3">
+        <div className="w-full max-w-[14rem]">{children}</div>
+        <span className="text-sm text-ink-muted">{unit}</span>
+      </div>
+      {extra && <p className="mt-1.5 text-xs text-teal-700">{extra}</p>}
+      <p className="mt-1.5 text-sm text-ink-muted">{help}</p>
+    </div>
+  );
+}
+
+function Row({ k, v, note, badge }: { k: string; v: string; note?: string; badge?: boolean }) {
+  return (
+    <div className="grid gap-1 py-3.5 sm:grid-cols-[1fr_auto] sm:gap-6">
+      <dt className="text-ink-muted">{k}{badge && <Badge tone="petrol" className="ml-2 align-middle text-[10px]">Your wallet</Badge>}</dt>
+      <dd className="sm:text-right">
+        <span className="font-medium text-charcoal">{v}</span>
+        {note && <p className="mt-0.5 text-xs text-ink-muted">{note}</p>}
+      </dd>
     </div>
   );
 }

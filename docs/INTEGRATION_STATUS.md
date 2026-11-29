@@ -95,3 +95,16 @@ Last updated 2026-11-29 (second pass: plain-English product, manual conversion, 
 | Private keys, recovery secrets | **nowhere in monera** | passkey stays in the OS; agent keys are derived on demand from `AGENT_MASTER_SECRET` |
 
 **Background conversion with the browser closed** works only with a durable server store (the Upstash Redis driver, when connected) plus a scheduler. `vercel.json` runs `/api/agent/tick` once a day (Hobby limit). With no durable store (production today), the cron instance generally can't see any wallets, so conversion runs only while monera is open (the overview checks every 60 s).
+
+## Assessment: background conversion without a database (not implemented)
+
+| Question | Today | Database-free option |
+|---|---|---|
+| Where are preferences stored? | Server store (on Vercel without Redis: per-instance `/tmp`, not durable) + a browser copy (localStorage) | On Celo: the user's wallet emits them once (encrypted with a key derived from `AGENT_MASTER_SECRET`, since chain data is public) in a passkey-signed transaction to a tiny event-only contract |
+| How does a scheduled job find enabled users? | `wallets` set in the server store | Scan Altana KeyStore `KeyRegistered(user, keyId, …)` logs (or the preferences events) and keep the ones whose `keyId` matches a key monera derives for that `user` |
+| How does it get preferences without the browser? | It can't (store only) | Read and decrypt the wallet's latest preferences event |
+| How does it verify permissions? | Already on-chain: `accountHasKey`, `getKeys` expiry, `spendInfos` remaining | Same, but the session key's derivation nonce is random and stored only server-side; it must become deterministic (or be included in the event) |
+| How are duplicates prevented? | Server-stored pending task + wallet lock | One scheduler with a GitHub Actions `concurrency` group, wait for each receipt within the run, re-read the balance every run, Textile never part-fills, and the on-chain spend limit bounds any mistake. A transaction still pending after a run ends can't be tracked across runs |
+| Does Altana support it? | Yes: `execute({ session })` signs on the server, the account enforces limit/allowlist/expiry, relay fees paid in USD₮ | Same |
+
+Limits: GitHub scheduled workflows run at most every 5 minutes, are often delayed, may be skipped under load, and stop after 60 days without repo activity on public repos. Log scans on forno are capped at 5,000 blocks per call, so discovery needs a bounded window (sessions last at most 90 days) or a block-explorer logs API. The x402 budget counter would have to be rebuilt from on-chain transfers to the merchant.

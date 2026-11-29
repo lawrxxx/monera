@@ -23,7 +23,7 @@ function Inner({ v }: { v: WalletView }) {
   return (
     <>
       <PageHeader eyebrow="Automatic conversion" title="Let monera convert your payments automatically">
-        monera can check the exchange rate whenever you receive USDT. When your rules are met, it can convert your money into your preferred currency. You choose the amount, the minimum rate and how long it stays on. You can stop it whenever you want.
+        Let monera handle currency conversion for you. When you receive USDT, monera checks the available exchange rate and converts it into your preferred local stablecoin when your conditions are met. You stay in control of how much can be converted and when.
       </PageHeader>
 
       <div className="mb-10 flex flex-col gap-4 border-y rule py-5 sm:flex-row sm:items-center sm:justify-between">
@@ -54,10 +54,9 @@ function OffView({ v }: { v: WalletView }) {
         <SectionTitle>How it works</SectionTitle>
         <ol className="divide-y rule border-y rule text-sm">
           {[
-            ["You set your limits", "The most monera can convert, how often, your minimum exchange rate, and how long it stays on."],
-            ["You approve once", "You confirm with Face ID, your fingerprint or your device PIN. This gives monera secure, limited access to your wallet. It is not your key."],
-            ["monera converts when your rules are met", "When USDT arrives, monera gets a confirmed exchange rate and converts only if it meets your minimum."],
-            ["You stay in control", "Stop it at any time. Your wallet keeps receiving payments either way."],
+            ["Set your conditions", "The lowest exchange rate you'll accept, how much to convert at once, and the most monera can convert in total."],
+            ["Check and confirm once", "You review a summary, then confirm with Face ID, your fingerprint or your device PIN. This gives monera limited access to your wallet, not your key."],
+            ["monera converts when your conditions are met", "When USDT arrives, monera gets a confirmed exchange rate and converts only if every condition is met. Otherwise it waits."],
           ].map(([t, d], i) => (
             <li key={t} className="grid grid-cols-[2rem_1fr] gap-3 py-3.5">
               <span className="num font-mono text-xs text-teal-700">0{i + 1}</span>
@@ -65,10 +64,17 @@ function OffView({ v }: { v: WalletView }) {
             </li>
           ))}
         </ol>
+        <div className="mt-8"><SectionTitle>You stay in control</SectionTitle></div>
+        <ul className="space-y-2 text-sm text-ink-muted">
+          <li>You can change your settings or stop automatic conversion at any time.</li>
+          <li>monera only converts when your conditions are met.</li>
+          <li>You keep receiving payments whether automatic conversion is on or off.</li>
+          <li>Stopping it doesn&apos;t reverse conversions that have already happened.</li>
+        </ul>
       </div>
       <div className="space-y-6">
         <Notice tone="info" title="What you need">
-          A one-time setup fee paid in CELO, the Celo network&apos;s own currency, to record monera&apos;s limited access on the network. The exact amount is shown before you approve. At the moment it is around 19 CELO (roughly $1).
+          A one-time setup fee paid in CELO, the Celo network&apos;s own currency, to record monera&apos;s limited access on the network. The exact amount is shown before you approve. For a wallet&apos;s first setup it has recently been around 19 CELO.
         </Notice>
         {s && (s.status === "revoked" || s.status === "expired") && (
           <div className="border-y rule py-4 text-sm">
@@ -121,15 +127,17 @@ function OnView({ v }: { v: WalletView }) {
       <div>
         <SectionTitle aside={s.lastVerifiedAt ? <span className="text-xs text-ink-muted">Checked on Celo {new Date(s.lastVerifiedAt).toLocaleTimeString()}</span> : null}>What you&apos;re allowing</SectionTitle>
         <dl className="divide-y rule border-y rule text-sm">
-          <Item k="Maximum amount it can convert" v={`${fmtUnits(s.spendCapAtomic, 6)} USDT per ${s.spendPeriod}`} note="Includes small network fees." enforced="wallet" />
+          <Item k="The most monera can convert in total" v={`${fmtUnits(s.spendCapAtomic, 6)} USDT per ${s.spendPeriod}`} note="Includes small network fees." enforced="wallet" />
           <Item k="Left this period" v={s.authority?.readable ? `${fmtUnits(s.authority.remaining, 6)} USDT` : "Can't check right now"} note="Read from your wallet on the Celo network." />
           <Item k="Converts into" v={c ? `${c.tokenSymbol} (${c.currencyName})` : "—"} />
-          <Item k="Minimum exchange rate" v={v.prefs.rateFloor ? `${fmtRate(Number(v.prefs.rateFloor))} ${c?.tokenSymbol ?? ""} per USDT` : "Any confirmed rate"} note="If the rate is lower, monera waits." enforced="monera" />
-          <Item k="Amount per conversion" v={`${v.prefs.minConvertAmount} to ${v.prefs.maxConvertAmount} USDT`} enforced="monera" />
+          <Item k="The lowest exchange rate you'll accept" v={v.prefs.rateFloor ? `${fmtRate(Number(v.prefs.rateFloor))} ${c?.tokenSymbol ?? ""} per 1 USDT` : "Any confirmed rate"} note="If the rate is lower, monera waits." enforced="monera" />
+          <Item k="Only converts when you have at least" v={`${v.prefs.minConvertAmount} USDT`} enforced="monera" />
+          <Item k="The most it converts at once" v={`${v.prefs.maxConvertAmount} USDT`} note="Larger balances are converted in steps." enforced="monera" />
+          <Item k="Partial conversions" v={v.prefs.allowPartial ? "Allowed" : "Not allowed"} enforced="monera" />
           <Item k="Tokens it can use" v="USDT only, and only to allow an exchange" note="It can't send your USDT or any other token to anyone." enforced="wallet" />
           <Item k="Approved services and contracts" v={<span className="flex flex-col items-end gap-1">{s.allowedTargets.map((t) => <span key={t.to} className="text-right"><span className="text-ink-muted">{friendlyTarget(t.label)}</span> <AddressLink address={t.to} /></span>)}</span>} note="Anything else is refused by your wallet." enforced="wallet" />
-          <Item k="Budget for verification services" v={`${fmtUnits(x402Left > 0n ? x402Left.toString() : "0", 6)} of ${fmtUnits(s.x402BudgetAtomic, 6)} USDT left`} note={v.services.verification ? "Small paid safety checks before converting." : "The paid safety check isn't available on this site yet, so nothing is spent."} enforced="monera" />
-          <Item k="Stays on until" v={new Date(s.expiry * 1000).toLocaleString()} enforced="wallet" />
+          {v.services.verification && <Item k="Extra transaction checks" v={`${fmtUnits(x402Left > 0n ? x402Left.toString() : "0", 6)} of ${fmtUnits(s.x402BudgetAtomic, 6)} USDT left`} note="Small paid checks before converting." enforced="monera" />}
+          <Item k="Expires" v={new Date(s.expiry * 1000).toLocaleString()} enforced="wallet" />
           <Item k="Set up on" v={<TxLink hash={s.grantTxHash} label="View on Celoscan" />} />
         </dl>
         <p className="mt-3 text-xs text-ink-muted"><Badge tone="petrol">Your wallet</Badge> limits are enforced by your wallet on the Celo network. monera can&apos;t go past them. <Badge tone="neutral">monera</Badge> rules are checked by monera before every conversion.</p>
