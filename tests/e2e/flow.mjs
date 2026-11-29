@@ -33,6 +33,7 @@ await page.screenshot({ path: `${OUT}/01-landing.png`, fullPage: true });
 await page.goto(`${BASE}/start`, { waitUntil: "networkidle" });
 await page.screenshot({ path: `${OUT}/02-start.png` });
 await page.getByText("Create a new wallet").click();
+await page.getByRole("button", { name: "Yes, create a new wallet" }).click();
 await page.waitForSelector("text=Which currency do you want to hold?", { timeout: 90000 }).then(() => check("passkey wallet created + server sign-in", true)).catch(async (e) => { check("passkey wallet created + server sign-in", false, e.message); await page.screenshot({ path: `${OUT}/err-start.png` }); });
 await page.waitForSelector('[role="radio"]', { timeout: 30000 });
 await page.screenshot({ path: `${OUT}/03-currency.png` });

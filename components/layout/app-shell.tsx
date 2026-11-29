@@ -56,7 +56,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {view && !view.storage.durable && (
         <div className="border-b border-warn/30 bg-warn/10">
           <p className="mx-auto max-w-6xl px-4 py-2 text-xs text-warn sm:px-6">
-            Saved settings on this site can reset because permanent storage isn&apos;t connected yet. Your money and payment history on the Celo network are not affected.
+            Automatic conversion only runs while monera is open, because this site has no permanent server storage connected yet. Your wallet, money and payment history are on Celo, and your preferences are kept in this browser and restored automatically.
           </p>
         </div>
       )}

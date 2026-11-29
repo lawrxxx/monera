@@ -17,7 +17,7 @@ Last updated 2026-11-29 (second pass: plain-English product, manual conversion, 
 |---|---|---|
 | Celo mainnet (42220) support | verified, tested | `CELO` network config. The relay answered `feeCurrencies` and `quoteGrantSession` live |
 | Smart wallet creation (passkey) | implemented, **tested** | E2E: a virtual WebAuthn authenticator created a real counterfactual wallet through `relay.altana.network` |
-| Wallet connection / recovery | implemented | `recoverFromPasskey`. Not exercised in E2E (needs a passkey that already exists) |
+| Wallet connection / recovery | implemented, **tested (E2E)** | Altana `recoverFromPasskey` (discoverable passkey → address from its userHandle → admin key from the on-chain KeyStore), with monera's sign-in challenge signed in the same prompt. Altana's recovery needs the key on-chain (after the wallet's first transaction); before that, the address still comes from the passkey and the server checks it against the key recorded at first sign-in. Never creates a wallet. E2E: logout/login, refresh, browser restart, cleared browser data, and a new device with the synced passkey all return the same address; a device without the passkey is refused |
 | Wallet ownership verification | implemented, **tested** | WebAuthn assertion verified server-side (ox `WebAuthnP256.verify`), then checked against the account's on-chain super-admin key once the account exists |
 | Balance retrieval | implemented, tested | ERC-20 `balanceOf` via viem, plus the SDK `balances` probe |
 | Incoming payment detection | **fixed**, implemented, **tested live** | The first version asked forno for 9,000 blocks; forno caps `eth_getLogs` at 5,000 and the error was swallowed, so nothing was detected. Now scanned in 5,000-block chunks (live test: 28 transfers found over 20,000 blocks). History for USDT and the local stablecoin is rebuilt from Celo: forward from a checkpoint plus a 7-day backfill, so it survives a database reset |
@@ -70,10 +70,28 @@ Last updated 2026-11-29 (second pass: plain-English product, manual conversion, 
 | Item | Status |
 |---|---|
 | Next.js 16 app router, TS strict, Tailwind 4, shadcn-style UI | implemented, builds |
-| Persistent storage | implemented (Upstash Redis via Vercel Marketplace); **production is NOT durable until Upstash Redis is connected** (Vercel KV no longer exists for new projects; Marketplace Redis is Vercel's documented path). The site shows an honest warning until then |
+| Persistent storage | See *Where data lives* below. The optional Upstash Redis driver is kept only because background automation needs a durable server store; **production has none connected**, so automatic conversion only runs while monera is open |
 | Rate limiting | implemented, tested | Fixed-window per IP / wallet on auth, quotes, conversion, session and paid-service routes |
 | Vercel Cron (`/api/agent/tick`) | implemented; daily on Hobby. The open dashboard also checks every 60 s |
 | Demo mode | **simulated**, clearly labelled, runs the real decision engine |
-| Unit tests | 89 passing (+1 live Celo test, run with `LIVE=1`) |
-| Browser E2E | 28/28 passing locally **and against production** (virtual passkey, desktop + mobile) |
+| Unit tests | 109 passing (+1 live Celo test, run with `LIVE=1`) |
+| Browser E2E | `flow` 28/28 and `identity` 16/16 passing locally (virtual passkey, real Altana relay) |
 | Plain-English UI | done across every page, status, error and server-written activity message; technical terms only in "Technical details" sections |
+
+## Where data lives
+
+| Data | Where | Why |
+|---|---|---|
+| Balances, incoming payments, confirmed conversions | **Celo** (read live; history rebuilt from Transfer logs, 7 days back) | the chain is the source of truth; server copies are a cache |
+| Wallet identity | **Passkey** (OS keychain / password manager) carries the private key and the wallet address (userHandle); **Celo KeyStore** holds the admin public key once the wallet has transacted | Altana's own mechanism |
+| Wallet saved in this browser | **localStorage** `monera:wallets:v1` / `monera:wallet:v1`: address, credential id, passkey *public* key, rpId | public data only; restored from the server record if cleared while signed in |
+| Wallet association (address ↔ passkey public key) | **server store** | needed to recover a wallet that hasn't transacted yet (nothing on-chain), and by the background job to know which wallets exist |
+| Conversion preferences | **server store** (read by automatic conversion) + **localStorage** copy | the browser copy is pushed back automatically if the server lost it; background runs never act on defaults |
+| Automatic conversion permission | **Celo** (key, spend limit, expiry on the wallet's account) + server record + **localStorage** copy (id, derivation nonce, limits; no key) | if the server lost its record, it is restored only after the key and exact limit are re-verified on Celo |
+| Conversion tasks in progress, x402 budget used, agent decisions log | **server store** | needed so a pending conversion is never repeated and the x402 budget holds |
+| UI settings (activity filter) | **localStorage** | browser-only |
+| Sign-in challenges | **stateless** (HMAC + expiry); reuse blocked best-effort | works across server instances without shared storage |
+| Session cookie | httpOnly HMAC cookie, 12 h | |
+| Private keys, recovery secrets | **nowhere in monera** | passkey stays in the OS; agent keys are derived on demand from `AGENT_MASTER_SECRET` |
+
+**Background conversion with the browser closed** works only with a durable server store (the Upstash Redis driver, when connected) plus a scheduler. `vercel.json` runs `/api/agent/tick` once a day (Hobby limit). With no durable store (production today), the cron instance generally can't see any wallets, so conversion runs only while monera is open (the overview checks every 60 s).

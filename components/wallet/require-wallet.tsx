@@ -25,11 +25,13 @@ export function RequireWallet({ children }: { children: (v: WalletView) => React
     );
   return (
     <div className="mx-auto max-w-md py-16 text-center">
-      <h1 className="text-2xl font-semibold tracking-[-0.02em] text-petrol">No wallet on this device yet</h1>
-      <p className="mt-2 text-sm text-ink-muted">Create a wallet to start receiving money, or open the one you already have.</p>
-      <div className="mt-6">
-        <Button asChild><Link href="/start">Get started</Link></Button>
+      <h1 className="text-2xl font-semibold tracking-[-0.02em] text-petrol">Open your wallet</h1>
+      <p className="mt-2 text-sm text-ink-muted">This browser doesn&apos;t have your wallet saved. Confirm with your device login to open the wallet you already have. This never creates a new wallet.</p>
+      <div className="mt-6 flex flex-wrap justify-center gap-3">
+        <Button onClick={recover} disabled={busy}>{busy ? "Waiting for confirmation…" : "Open my wallet"}</Button>
+        <Button variant="outline" asChild><Link href="/start">New to monera?</Link></Button>
       </div>
+      {error && <Notice tone="danger" className="mt-6 text-left">{error}</Notice>}
     </div>
   );
 }

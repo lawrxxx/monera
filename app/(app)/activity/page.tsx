@@ -1,5 +1,6 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { loadUi, saveUi } from "@/lib/prefs/local";
 import { RequireWallet } from "@/components/wallet/require-wallet";
 import { PageHeader, SectionTitle } from "@/components/shared/page-header";
 import { Timeline } from "@/components/activity/timeline";
@@ -19,7 +20,20 @@ const FILTERS = [
 
 export default function Activity() {
   const { data } = useActivity(10_000);
-  const [f, setF] = useState<(typeof FILTERS)[number]["id"]>("all");
+  type FilterId = (typeof FILTERS)[number]["id"];
+  const [f, setFState] = useState<FilterId>("all");
+  // The chosen filter is a browser-only setting.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const saved = loadUi<string>("activity-filter", "all");
+      if (FILTERS.some((x) => x.id === saved)) setFState(saved as FilterId);
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+  const setF = (id: FilterId) => {
+    setFState(id);
+    saveUi("activity-filter", id);
+  };
   const filter = FILTERS.find((x) => x.id === f)!;
   const events = (data?.events ?? []).filter((e) => !("kinds" in filter) || (filter.kinds as readonly string[]).includes(e.kind));
   const pending = (data?.transactions ?? []).filter((t) => t.status === "pending");

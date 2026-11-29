@@ -42,6 +42,8 @@ export function defaultPreferences(wallet: Address): ReceivingPreferences {
 }
 
 export const preferences = {
+  /** The saved preferences, or null when this wallet has never saved any (or the store lost them). */
+  find: (a: Address) => kv().get<ReceivingPreferences>(`prefs:${w(a)}`),
   get: async (a: Address) => (await kv().get<ReceivingPreferences>(`prefs:${w(a)}`)) ?? defaultPreferences(a),
   put: (p: ReceivingPreferences) => kv().set(`prefs:${w(p.wallet)}`, { ...p, updatedAt: now() }),
 };

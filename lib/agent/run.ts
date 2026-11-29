@@ -192,7 +192,10 @@ async function reconcilePending(wallet: Address): Promise<RunResult | null> {
 }
 
 async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<RunResult> {
-  const prefs = await preferences.get(wallet);
+  const saved = await preferences.find(wallet);
+  // Never convert on assumed defaults: without the user's saved choice we don't know which currency they want.
+  if (!saved && trigger === "auto") return { outcome: "skipped", reason: "Your conversion preferences aren't saved on monera right now, so automatic conversion is waiting. Open monera to restore them." };
+  const prefs = saved ?? (await preferences.get(wallet));
   const pv = prefsView(prefs);
   const corridor = getCorridor(prefs.corridorId);
   await scanIncoming(wallet, corridor ? { address: corridor.tokenAddress, symbol: corridor.tokenSymbol, decimals: corridor.tokenDecimals } : undefined).catch((e) => console.error("[monera] history scan", e instanceof Error ? e.message : e));

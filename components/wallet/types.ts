@@ -4,6 +4,8 @@ import type { ReceivingPreferences, WalletRecord } from "@/types/wallet";
 
 export interface SessionView {
   id: string;
+  keyNonce: string;
+  createdAt: string;
   status: "pending" | "active" | "revoked" | "expired" | "failed";
   paused: boolean;
   expiry: number;
@@ -26,6 +28,7 @@ export interface WalletView {
   record: WalletRecord | null;
   wallet: Address;
   prefs: ReceivingPreferences;
+  prefsStored: boolean;
   corridor: Corridor | null;
   balances: { usdtAtomic: string | null; localAtomic: string | null; celoWei: string | null };
   session: SessionView | null;

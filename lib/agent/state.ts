@@ -10,7 +10,8 @@ import { AGENT_ALLOWED_TARGETS } from "@/lib/altana/permissions";
 
 /** Everything the dashboard needs about one wallet, read live from Celo where it matters. */
 export async function walletState(wallet: Address) {
-  const prefs = await preferences.get(wallet);
+  const saved = await preferences.find(wallet);
+  const prefs = saved ?? (await preferences.get(wallet));
   const corridor = getCorridor(prefs.corridorId) ?? null;
   const current = await sessions.current(wallet);
   const reconciled = current ? await reconcileSession(current).catch(() => ({ record: current, onChainPresent: null })) : null;
@@ -24,11 +25,16 @@ export async function walletState(wallet: Address) {
   return {
     wallet,
     prefs,
+    /** False when the server holds no saved preferences (shown values are defaults). */
+    prefsStored: Boolean(saved),
     corridor,
     balances: { usdtAtomic: usdt?.toString() ?? null, localAtomic: local?.toString() ?? null, celoWei: native?.toString() ?? null },
     session: record
       ? {
           id: record.id,
+          /** Not secret: the key also needs the server's AGENT_MASTER_SECRET. Lets the browser keep a restorable copy. */
+          keyNonce: record.keyNonce,
+          createdAt: record.createdAt,
           status: record.status,
           paused: record.paused,
           expiry: record.expiry,

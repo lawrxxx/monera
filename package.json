@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "node tests/e2e/flow.mjs",
+    "e2e:identity": "node tests/e2e/identity.mjs",
     "x402:wire": "node scripts/x402-wire-check.mjs"
   },
   "dependencies": {

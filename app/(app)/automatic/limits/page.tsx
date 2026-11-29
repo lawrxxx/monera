@@ -99,7 +99,17 @@ function Form({ v }: { v: WalletView }) {
           return;
         }
         const j = await r.json().catch(() => ({}));
-        if (r.status !== 409 && r.status !== 503) throw new Error(j.error ?? "We couldn't confirm the approval.");
+        if (r.status === 404) {
+          // The server lost the pending record (non-durable storage). Restore it from this page's copy; the server re-verifies it on Celo.
+          const p2 = prep as typeof prep & { keyNonce: string; spendCapAtomic: string; spendPeriod: string; x402BudgetAtomic: string; createdAt: string };
+          const rr = await fetch("/api/session/restore", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: p2.sessionId, keyNonce: p2.keyNonce, spendCapAtomic: p2.spendCapAtomic, spendPeriod: p2.spendPeriod, expiry: p2.expiry, x402BudgetAtomic: p2.x402BudgetAtomic, x402SpentAtomic: "0", grantTxHash: res.transactionHash, createdAt: p2.createdAt, paused: false }) });
+          if (rr.ok) {
+            await refresh();
+            router.push("/automatic");
+            return;
+          }
+          if (rr.status !== 409 && rr.status !== 503) throw new Error(((await rr.json().catch(() => ({}))) as { error?: string }).error ?? "We couldn't confirm the approval.");
+        } else if (r.status !== 409 && r.status !== 503) throw new Error(j.error ?? "We couldn't confirm the approval.");
         await new Promise((ok) => setTimeout(ok, 3000));
       }
       throw new Error("Your approval was sent but isn't confirmed on the network yet. Refresh this page in a minute.");

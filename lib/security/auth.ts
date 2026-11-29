@@ -29,17 +29,34 @@ function sign(payload: string): string {
   return createHmac("sha256", cookieKey()).update(payload).digest("base64url");
 }
 
-export async function issueChallenge(): Promise<Hex> {
-  const c = `0x${randomBytes(32).toString("hex")}` as Hex;
-  await kv().set(`challenge:${c}`, 1, { ttlSeconds: 300 });
-  return c;
+/**
+ * Sign-in challenges are stateless: 16 random bytes + expiry + an HMAC over
+ * both, so any server instance can check one without shared storage. Reuse is
+ * blocked best-effort through the KV store (per instance when it isn't durable).
+ */
+const CHALLENGE_TTL_S = 300;
+function challengeMac(nonce: string, exp: string): string {
+  return createHmac("sha256", cookieKey()).update(`challenge.${nonce}.${exp}`).digest("hex").slice(0, 32);
 }
 
-async function consumeChallenge(c: string): Promise<boolean> {
-  const key = `challenge:${c}`;
-  const ok = Boolean(await kv().get(key));
-  await kv().del(key);
-  return ok;
+export async function issueChallenge(): Promise<Hex> {
+  const nonce = randomBytes(16).toString("hex");
+  const exp = (Math.floor(Date.now() / 1000) + CHALLENGE_TTL_S).toString(16).padStart(12, "0");
+  return `0x${nonce}${exp}${challengeMac(nonce, exp)}` as Hex;
+}
+
+export async function consumeChallenge(c: string): Promise<boolean> {
+  const m = /^0x([0-9a-f]{32})([0-9a-f]{12})([0-9a-f]{32})$/.exec(c);
+  if (!m) return false;
+  const [, nonce, exp, mac] = m as unknown as [string, string, string, string];
+  const want = Buffer.from(challengeMac(nonce, exp));
+  if (!timingSafeEqual(Buffer.from(mac), want)) return false;
+  if (parseInt(exp, 16) < Math.floor(Date.now() / 1000)) return false;
+  try {
+    return await kv().setNX(`challenge-used:${nonce}`, 1, CHALLENGE_TTL_S);
+  } catch {
+    return true; // the MAC and expiry still bound it; storage being down must not lock people out
+  }
 }
 
 export interface AssertionInput {
@@ -52,12 +69,9 @@ export interface AssertionInput {
   rpId: string;
 }
 
-export async function verifyAssertion(a: AssertionInput): Promise<{ ok: true; address: Address } | { ok: false; reason: string }> {
-  if (!isAddress(a.address)) return { ok: false, reason: "bad address" };
-  if (!(await consumeChallenge(a.challenge))) return { ok: false, reason: "challenge expired or already used" };
-  let valid = false;
+function signatureValid(a: AssertionInput): boolean {
   try {
-    valid = WebAuthnP256.verify({
+    return WebAuthnP256.verify({
       challenge: a.challenge,
       publicKey: PublicKey.fromHex(a.publicKey),
       signature: Signature.fromHex(a.signature),
@@ -66,9 +80,14 @@ export async function verifyAssertion(a: AssertionInput): Promise<{ ok: true; ad
       rpId: a.rpId,
     });
   } catch {
-    valid = false;
+    return false;
   }
-  if (!valid) return { ok: false, reason: "passkey signature does not verify" };
+}
+
+export async function verifyAssertion(a: AssertionInput): Promise<{ ok: true; address: Address } | { ok: false; reason: string }> {
+  if (!isAddress(a.address)) return { ok: false, reason: "bad address" };
+  if (!(await consumeChallenge(a.challenge))) return { ok: false, reason: "challenge expired or already used" };
+  if (!signatureValid(a)) return { ok: false, reason: "passkey signature does not verify" };
 
   const address = getAddress(a.address);
   // Binding: the key must be the wallet's admin key. On-chain when the account exists, else the stored record.
@@ -81,6 +100,30 @@ export async function verifyAssertion(a: AssertionInput): Promise<{ ok: true; ad
     if (rec && rec.passkeyPublicKey.toLowerCase() !== a.publicKey.toLowerCase()) return { ok: false, reason: "wallet is registered to a different passkey" };
   }
   return { ok: true, address };
+}
+
+/**
+ * Recovery when the browser has no saved copy of the wallet. The passkey's
+ * userHandle carries the wallet address (Altana's createPasskeyWallet writes
+ * it there). The admin public key comes from the wallet's on-chain KeyStore,
+ * the same source Altana's recoverFromPasskey reads, or, for a wallet that
+ * has not made its first transaction yet (nothing on-chain), from monera's
+ * association record written at the wallet's first sign-in. Nothing is ever
+ * created here.
+ */
+export async function resolveAdminKey(address: Address, credentialId: string): Promise<{ publicKey: Hex; source: "onchain" | "association" } | { reason: "no_wallet_record" | "credential_mismatch" }> {
+  const rec = await wallets.get(address);
+  if (await hasCode(address).catch(() => false)) {
+    const { keys } = await getKeys(publicClient(), address).catch(() => ({ keys: [] as { isSuperAdmin: boolean; publicKey: Hex }[] }));
+    const admin = keys.filter((k) => k.isSuperAdmin);
+    // Prefer the key recorded for this credential; otherwise the single admin key.
+    const known = rec && admin.find((k) => k.publicKey.toLowerCase() === rec.passkeyPublicKey.toLowerCase());
+    if (known && rec.credentialId === credentialId) return { publicKey: known.publicKey, source: "onchain" };
+    if (admin.length === 1) return { publicKey: admin[0]!.publicKey, source: "onchain" };
+  }
+  if (!rec) return { reason: "no_wallet_record" };
+  if (rec.credentialId !== credentialId) return { reason: "credential_mismatch" };
+  return { publicKey: rec.passkeyPublicKey, source: "association" };
 }
 
 export async function setWalletCookie(address: Address) {

@@ -81,12 +81,14 @@ npm run e2e
 npm run x402:wire
 ```
 
+`npm run e2e:identity` checks that the same wallet comes back after logout, refresh, a browser restart, cleared browser data and on a new device with the synced passkey, and that logging in never creates a wallet.
+
 `e2e` drives a virtual passkey through wallet creation, sign-in, settings, live Textile previews and the live Altana grant quote, on desktop and mobile. `x402:wire` checks that an SDK-signed payment is accepted by monera's merchant on the wire. It needs `MERCHANT_*` set and cannot move funds.
 
 ## Deploy to Vercel
 
 1. Import the repo into Vercel (framework: Next.js).
-2. **Storage (required for durable data):** Project → Storage → Marketplace → *Upstash Redis* → connect to this project, then redeploy. This injects `KV_REST_API_URL` / `KV_REST_API_TOKEN`. Without it, saved settings and history can reset and the app says so.
+2. **Storage (optional, needed only for background conversion):** Project → Storage → Marketplace → *Upstash Redis* → connect, then redeploy (injects `KV_REST_API_URL` / `KV_REST_API_TOKEN`). Without it, wallet identity, preferences and permissions still survive (passkey + Celo + browser copy, re-verified on Celo), but automatic conversion runs only while monera is open. See *Where data lives* in `docs/INTEGRATION_STATUS.md`.
 3. **Environment variables** (Project → Settings → Environment Variables), see `.env.example`:
    - `AGENT_MASTER_SECRET` (required, sensitive)
    - `CRON_SECRET` (required for the cron route)

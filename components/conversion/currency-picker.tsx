@@ -7,11 +7,13 @@ import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/shared/notice";
 import { cn, fmtRate } from "@/lib/utils";
 import type { ReceivingPreferences } from "@/types/wallet";
+import { saveLocalPrefs } from "@/lib/prefs/local";
 
 export async function savePrefs(p: Omit<ReceivingPreferences, "wallet" | "updatedAt">) {
   const r = await fetch("/api/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(p) });
   const j = await r.json();
   if (!r.ok) throw new Error(j.issues?.join("; ") ?? j.error ?? "Could not save");
+  saveLocalPrefs(j as ReceivingPreferences);
   return j as ReceivingPreferences;
 }
 

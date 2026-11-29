@@ -8,7 +8,16 @@ import type { Address, Hex } from "viem";
 import type { GrantSessionResult, PasskeyCredential, PasskeySigner, Signer } from "@altananetwork/sdk";
 import type { SerializedPermissions } from "@/types/session";
 
-const STORAGE_KEY = "monera:wallet:v1";
+/**
+ * What this browser keeps about wallets (localStorage). Only PUBLIC data: the
+ * wallet address and the passkey's credential id, public key and rpId. The
+ * passkey's private key lives in the OS keychain / password manager and never
+ * reaches JavaScript, so nothing here can move funds or recover a wallet on
+ * its own. Every wallet ever opened on this device is kept, so creating or
+ * opening another one never makes an earlier one unreachable.
+ */
+const STORAGE_KEY = "monera:wallet:v1"; // the wallet currently in use (kept for compatibility)
+const KNOWN_KEY = "monera:wallets:v1"; // every wallet opened on this device
 const CELO_CHAIN_ID = 42220;
 
 export interface StoredWallet {
@@ -26,28 +35,41 @@ async function client() {
   return clientPromise;
 }
 
-export function loadStoredWallet(): StoredWallet | null {
+function isStored(x: unknown): x is StoredWallet {
+  const w = x as StoredWallet | null;
+  return Boolean(w && /^0x[0-9a-fA-F]{40}$/.test(w.address) && w.credential?.kind === "webauthn" && typeof w.credential.id === "string" && typeof w.credential.publicKey === "string");
+}
+
+function readJson(key: string): unknown {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as StoredWallet) : null;
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
   }
 }
 
-function saveWallet(w: StoredWallet) {
+export function knownWallets(): StoredWallet[] {
+  const list = readJson(KNOWN_KEY);
+  const out = Array.isArray(list) ? list.filter(isStored) : [];
+  const cur = readJson(STORAGE_KEY);
+  if (isStored(cur) && !out.some((w) => w.address.toLowerCase() === cur.address.toLowerCase())) out.unshift(cur);
+  return out;
+}
+
+export function loadStoredWallet(): StoredWallet | null {
+  const cur = readJson(STORAGE_KEY);
+  return isStored(cur) ? cur : null;
+}
+
+/** Remember a wallet on this device and make it the current one. Never drops another wallet. */
+export function saveWallet(w: StoredWallet) {
   try {
+    const others = knownWallets().filter((k) => k.address.toLowerCase() !== w.address.toLowerCase());
+    localStorage.setItem(KNOWN_KEY, JSON.stringify([w, ...others]));
     localStorage.setItem(STORAGE_KEY, JSON.stringify(w));
   } catch {
     /* private mode: the wallet still works this session; recover with the passkey next time */
-  }
-}
-
-export function forgetStoredWallet() {
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    /* ignore */
   }
 }
 
@@ -56,7 +78,20 @@ function asWebauthn(c: PasskeyCredential): StoredWallet["credential"] {
   return { kind: "webauthn", id: c.id, publicKey: c.publicKey, rpId: c.rpId };
 }
 
-export async function createPasskeyWallet(): Promise<StoredWallet> {
+export class ExistingWalletError extends Error {
+  constructor(public existing: StoredWallet) {
+    super(`This device already has wallet ${existing.address.slice(0, 6)}…${existing.address.slice(-4)}. Open it instead, or confirm that you want a second, separate wallet.`);
+  }
+}
+
+/**
+ * Creates a NEW wallet with a new address. Only ever called from an explicit
+ * "create a new wallet" action; refuses when this device already knows a
+ * wallet unless the user confirmed they want a second one.
+ */
+export async function createPasskeyWallet(opts: { confirmedAdditional?: boolean } = {}): Promise<StoredWallet> {
+  const existing = knownWallets()[0];
+  if (existing && !opts.confirmedAdditional) throw new ExistingWalletError(existing);
   const c = await client();
   const w = await c.createPasskeyWallet({ name: "monera", rpId: location.hostname });
   const stored = { address: w.address, credential: asWebauthn(w.signer.credential) };
@@ -64,12 +99,78 @@ export async function createPasskeyWallet(): Promise<StoredWallet> {
   return stored;
 }
 
+interface Assertion {
+  credentialId: string;
+  challenge: Hex;
+  signature: Hex;
+  metadata: unknown;
+}
+
+async function postVerify(body: Record<string, unknown>) {
+  const r = await fetch("/api/auth/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const j = (await r.json().catch(() => ({}))) as { error?: string; code?: string; publicKey?: Hex; rpId?: string };
+  if (!r.ok) throw Object.assign(new Error(j.error ?? "Sign-in failed"), { code: j.code });
+  return j;
+}
+
+async function challenge(): Promise<Hex> {
+  const r = await fetch("/api/auth/challenge", { method: "POST" });
+  if (!r.ok) throw new Error("Couldn't start sign-in. Please try again.");
+  return ((await r.json()) as { challenge: Hex }).challenge;
+}
+
+/**
+ * Open an existing wallet with its passkey: Altana's recoverFromPasskey
+ * (discoverable passkey → wallet address from the passkey's userHandle →
+ * admin key from the wallet's on-chain KeyStore). The same passkey prompt
+ * also signs monera's sign-in challenge, so it is one confirmation.
+ *
+ * Altana's recovery needs the wallet's key on-chain, which happens with its
+ * first transaction. For a wallet that hasn't transacted yet, the address
+ * still comes from the passkey's userHandle and the server checks the
+ * signature against the key it recorded when the wallet first signed in.
+ * This never creates a wallet.
+ */
 export async function recoverPasskeyWallet(): Promise<StoredWallet> {
+  const { WebAuthnP256, Signature, Bytes, Hex: OxHex } = await import("ox");
+  const ch = await challenge();
+  let captured: { assertion: Assertion; userHandle: Hex | null } | null = null;
+  const getFn = async (o?: CredentialRequestOptions) => {
+    const pk = o?.publicKey;
+    if (!pk) throw new Error("Missing WebAuthn options");
+    const res = await WebAuthnP256.sign({ publicKey: { ...pk, challenge: Bytes.fromHex(ch) } } as unknown as Parameters<typeof WebAuthnP256.sign>[0]);
+    const raw = res.raw as PublicKeyCredential;
+    const uh = (raw.response as AuthenticatorAssertionResponse).userHandle;
+    captured = { assertion: { credentialId: res.id, challenge: ch, signature: Signature.toHex(res.signature), metadata: res.metadata }, userHandle: uh ? OxHex.fromBytes(new Uint8Array(uh)) : null };
+    return raw;
+  };
   const c = await client();
-  const w = await c.recoverFromPasskey({ rpId: location.hostname, chainId: CELO_CHAIN_ID });
-  const stored = { address: w.address, credential: asWebauthn(w.signer.credential) };
+  let address: Address | null = null;
+  let publicKey: Hex | undefined;
+  try {
+    const w = await c.recoverFromPasskey({ rpId: location.hostname, chainId: CELO_CHAIN_ID, webAuthn: { getFn: getFn as never } });
+    address = w.address;
+    publicKey = asWebauthn(w.signer.credential).publicKey;
+  } catch (e) {
+    const got = captured as { assertion: Assertion; userHandle: Hex | null } | null;
+    if (!got) throw e; // the passkey prompt itself failed or was cancelled
+    if (!got.userHandle || got.userHandle.length !== 42) throw new Error("This passkey wasn't created by monera, so it doesn't point to a wallet. No new wallet was created.");
+    address = got.userHandle as Address; // not yet on-chain: the server resolves the key from its record
+  }
+  const got = captured as { assertion: Assertion; userHandle: Hex | null } | null;
+  if (!got || !address) throw new Error("No passkey was selected.");
+  const v = await postVerify({ address, ...(publicKey ? { publicKey } : {}), ...got.assertion });
+  const stored: StoredWallet = { address, credential: { kind: "webauthn", id: got.assertion.credentialId, publicKey: (v.publicKey ?? publicKey)!, rpId: location.hostname } };
   saveWallet(stored);
   return stored;
+}
+
+/** Re-save a wallet the server already verified (e.g. this browser's storage was cleared while still signed in). */
+export function restoreFromRecord(r: { address: Address; passkeyPublicKey: Hex; credentialId: string; rpId: string }): StoredWallet | null {
+  if (r.rpId !== location.hostname) return null;
+  const w: StoredWallet = { address: r.address, credential: { kind: "webauthn", id: r.credentialId, publicKey: r.passkeyPublicKey, rpId: r.rpId } };
+  saveWallet(w);
+  return w;
 }
 
 async function adminSigner(w: StoredWallet): Promise<PasskeySigner> {
@@ -80,14 +181,10 @@ async function adminSigner(w: StoredWallet): Promise<PasskeySigner> {
 /** Prove wallet ownership to monera's server with a passkey signature over a one-time challenge. */
 export async function signIn(w: StoredWallet): Promise<void> {
   const { WebAuthnP256, Signature } = await import("ox");
-  const ch = await fetch("/api/auth/challenge", { method: "POST" }).then((r) => r.json() as Promise<{ challenge: Hex }>);
-  const res = await WebAuthnP256.sign({ challenge: ch.challenge, credentialId: w.credential.id, rpId: location.hostname });
-  const r = await fetch("/api/auth/verify", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ address: w.address, publicKey: w.credential.publicKey, credentialId: w.credential.id, challenge: ch.challenge, signature: Signature.toHex(res.signature), metadata: res.metadata }),
-  });
-  if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? "Sign-in failed");
+  const ch = await challenge();
+  const res = await WebAuthnP256.sign({ challenge: ch, credentialId: w.credential.id, rpId: location.hostname });
+  await postVerify({ address: w.address, publicKey: w.credential.publicKey, credentialId: w.credential.id, challenge: ch, signature: Signature.toHex(res.signature), metadata: res.metadata });
+  saveWallet(w);
 }
 
 export interface PreparedSession {
