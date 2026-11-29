@@ -6,7 +6,9 @@ monera lets anyone receive USD₮ on Celo and have an agent convert it into the 
 
 - **Altana**: the user's wallet is an Altana smart agentic wallet secured by a passkey. The agent acts through a separate session key with an on-chain spend cap, contract allowlist and expiry.
 - **Textile FX**: prices and settlement. RFQ v2 against Textile's LimitOrderReactor on Celo.
-- **x402**: before converting, the agent buys monera's on-chain pre-trade verification over x402, out of a separate budget.
+- **x402**: before converting, the assistant can buy monera's on-chain pre-trade safety check over x402, out of a separate budget.
+
+Users can convert in two ways: **manually**, by approving each conversion with their passkey (needs `TEXTILE_API_KEY`), or **automatically**, within limits they approve once.
 
 See [`docs/INTEGRATION_STATUS.md`](docs/INTEGRATION_STATUS.md) for what is verified, tested, and waiting on credentials.
 
@@ -84,7 +86,7 @@ npm run x402:wire
 ## Deploy to Vercel
 
 1. Import the repo into Vercel (framework: Next.js).
-2. **Storage:** Project → Storage → Marketplace → *Upstash Redis* → connect. This injects `KV_REST_API_URL` / `KV_REST_API_TOKEN`. Without it the app shows a "storage not durable" banner.
+2. **Storage (required for durable data):** Project → Storage → Marketplace → *Upstash Redis* → connect to this project, then redeploy. This injects `KV_REST_API_URL` / `KV_REST_API_TOKEN`. Without it, saved settings and history can reset and the app says so.
 3. **Environment variables** (Project → Settings → Environment Variables), see `.env.example`:
    - `AGENT_MASTER_SECRET` (required, sensitive)
    - `CRON_SECRET` (required for the cron route)
@@ -102,7 +104,7 @@ npm run x402:wire
 6. `/agent` → *Run enforcement test*: the account rejects a non-allowlisted call.
 7. *Revoke permission* (one passkey-signed tx), then *Prove the revoked agent cannot act*.
 
-Network trouble? `/demo` runs the same decision engine against scripted responses. Every step there is labelled **Simulated** and has no hash.
+`/demo` (not linked from the product) runs the decision engine against scripted responses. Every step there is labelled **Simulated** and has no hash.
 
 ## Layout
 

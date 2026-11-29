@@ -1,6 +1,6 @@
 # Integration status
 
-Last updated 2026-11-29. Legend: **verified** = checked against an official source or the live system · **implemented** = code exists · **tested** = exercised by a test or live probe · **awaiting credentials** · **blocked** · **simulated**.
+Last updated 2026-11-29 (second pass: plain-English product, manual conversion, safer execution). Legend: **verified** = checked against an official source or the live system · **implemented** = code exists · **tested** = exercised by a test or live probe · **awaiting credentials** · **blocked** · **simulated**.
 
 ## Sources used
 
@@ -20,6 +20,7 @@ Last updated 2026-11-29. Legend: **verified** = checked against an official sour
 | Wallet connection / recovery | implemented | `recoverFromPasskey`. Not exercised in E2E (needs a passkey that already exists) |
 | Wallet ownership verification | implemented, **tested** | WebAuthn assertion verified server-side (ox `WebAuthnP256.verify`), then checked against the account's on-chain super-admin key once the account exists |
 | Balance retrieval | implemented, tested | ERC-20 `balanceOf` via viem, plus the SDK `balances` probe |
+| Incoming payment detection | **fixed**, implemented, **tested live** | The first version asked forno for 9,000 blocks; forno caps `eth_getLogs` at 5,000 and the error was swallowed, so nothing was detected. Now scanned in 5,000-block chunks (live test: 28 transfers found over 20,000 blocks). History for USDT and the local stablecoin is rebuilt from Celo: forward from a checkpoint plus a 7-day backfill, so it survives a database reset |
 | Session key creation | implemented, tested (unit) | HKDF-derived per wallet + nonce. **No session private key is stored anywhere**; only the public half reaches the browser |
 | Permissions: spend cap, contract allowlist, expiry | implemented | USD₮ `approve` only + Textile reactor + VaultOrderExecutor; USD₮ cap per period; expiry |
 | Grant cost quote | implemented, **tested** | Live relay quote: about 18.7 CELO for a wallet's first grant (two KeyStore registrations) |
@@ -48,6 +49,8 @@ Last updated 2026-11-29. Legend: **verified** = checked against an official sour
 | Altana smart wallet as taker | implemented, **awaiting funded wallet** | Textile verifies EIP-1271 smart-account proofs on-chain |
 | Keyless TakerControl from session key | implemented, **unverified** | Altana session keys answer `isValidSignature` only to approved checkers. If Textile's `eth_call` isn't one, the proof fails. **Fix: set `TEXTILE_API_KEY`** (a partner key needs no proof) |
 | Submit / reconcile | implemented | `/submit` with the claim token. Received amount is read from the swap receipt's Transfer logs |
+| Manual conversion (user's passkey) | implemented, **awaiting `TEXTILE_API_KEY` + funded wallet** | Firm quote bound to the user's wallet; approval + swap executed as ONE batched passkey-signed wallet action, so the approval can't land after the swap. Without a partner key Textile needs a TakerControl signature a passkey can't produce through the SDK, so the UI says manual conversion is unavailable |
+| Uncertain transaction outcomes | implemented, tested (logic) | A relay `PENDING` is recorded as *waiting for confirmation*, never as failed or settled, and is never resent. The next run checks the receipt (or Textile's RFQ status) before starting anything new |
 | Real USD₮ → cNGN swap | **awaiting funded wallet + your approval** | |
 
 ## x402: agent service payments
@@ -67,8 +70,10 @@ Last updated 2026-11-29. Legend: **verified** = checked against an official sour
 | Item | Status |
 |---|---|
 | Next.js 16 app router, TS strict, Tailwind 4, shadcn-style UI | implemented, builds |
-| Persistent storage | implemented: Upstash Redis (Vercel Marketplace) **awaiting your approval + provisioning**; local file store in dev |
+| Persistent storage | implemented (Upstash Redis via Vercel Marketplace); **production is NOT durable until Upstash Redis is connected** (Vercel KV no longer exists for new projects; Marketplace Redis is Vercel's documented path). The site shows an honest warning until then |
+| Rate limiting | implemented, tested | Fixed-window per IP / wallet on auth, quotes, conversion, session and paid-service routes |
 | Vercel Cron (`/api/agent/tick`) | implemented; daily on Hobby. The open dashboard also checks every 60 s |
 | Demo mode | **simulated**, clearly labelled, runs the real decision engine |
-| Unit tests | 74 passing |
-| Browser E2E | 20/20 passing (virtual passkey, desktop + mobile) |
+| Unit tests | 89 passing (+1 live Celo test, run with `LIVE=1`) |
+| Browser E2E | 28/28 passing locally **and against production** (virtual passkey, desktop + mobile) |
+| Plain-English UI | done across every page, status, error and server-written activity message; technical terms only in "Technical details" sections |
