@@ -1,6 +1,6 @@
 import type { Address, Hex } from "viem";
 
-export type TxKind = "incoming" | "incoming_local" | "approval" | "approval_reset" | "swap" | "x402_payment" | "session_grant" | "session_revoke" | "enforcement_test";
+export type TxKind = "incoming" | "incoming_local" | "approval" | "approval_reset" | "swap" | "x402_payment" | "session_grant" | "session_revoke" | "enforcement_test" | "outgoing";
 export type TxStatus = "pending" | "confirmed" | "failed" | "rejected";
 
 export interface TransactionRecord {

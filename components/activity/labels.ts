@@ -24,6 +24,7 @@ export const TX_KIND_LABEL: Record<TxKind, string> = {
   session_grant: "Automatic conversion turned on",
   session_revoke: "Automatic conversion stopped",
   enforcement_test: "Safety test",
+  outgoing: "Money sent",
 };
 
 export const TX_STATUS_LABEL: Record<TxStatus, { label: string; tone: Tone }> = {

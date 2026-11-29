@@ -10,6 +10,8 @@ export type DecisionAction =
 
 export type ActivityKind =
   | "funds_received"
+  | "funds_sent"
+  | "send_failed"
   | "balance_updated"
   | "quote_requested"
   | "quote_accepted"

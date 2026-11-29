@@ -246,3 +246,16 @@ export async function revokeSession(w: StoredWallet, sessionPublicKey: Hex, onSt
   const c = await client();
   return c.revokeSession({ wallet: { address: w.address }, signer: await adminSigner(w), session: sessionPublicKey, onStatus: (s) => onStatus?.(s) });
 }
+
+/** What a passkey-approved action will cost in network fees, from the Altana relay. Nothing is signed or sent. */
+export async function quoteWithPasskey(w: StoredWallet, calls: { to: Address; data: Hex; value: string }[], feeToken: Address | readonly Address[]) {
+  const c = await client();
+  return c.quoteExecute({ wallet: { address: w.address }, signer: await adminSigner(w), calls: calls.map((x) => ({ to: x.to, data: x.data, value: BigInt(x.value) })), feeToken, chainId: CELO_CHAIN_ID });
+}
+
+/** Fee tokens the relay accepts on Celo right now. */
+export async function relayFeeTokens(): Promise<{ address: Address; symbol: string; decimals: number; isNative: boolean }[]> {
+  const m = await sdk();
+  const r = await m.feeCurrencies({ network: m.CELO });
+  return r.currencies.map((x) => ({ address: x.address as Address, symbol: x.symbol, decimals: x.decimals, isNative: x.isNative }));
+}

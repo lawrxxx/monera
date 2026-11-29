@@ -12,7 +12,7 @@ import { fmtUnits, timeAgo } from "@/lib/utils";
 
 const FILTERS = [
   { id: "all", label: "All" },
-  { id: "payments", label: "Payments", kinds: ["funds_received"] },
+  { id: "payments", label: "Payments", kinds: ["funds_received", "funds_sent", "send_failed"] },
   { id: "conversions", label: "Conversions", kinds: ["conversion_executed", "conversion_failed", "quote_requested", "quote_accepted", "quote_rejected", "no_quote", "order_split", "approval_sent"] },
   { id: "settings", label: "Access changes", kinds: ["session_granted", "session_revoked", "session_paused", "session_resumed", "enforcement_rejected", "agent_stopped"] },
   { id: "checks", label: "Safety checks", kinds: ["x402_payment", "x402_refused"] },

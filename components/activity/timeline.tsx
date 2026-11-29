@@ -5,6 +5,8 @@ import { timeAgo } from "@/lib/utils";
 
 const DOT: Partial<Record<ActivityEvent["kind"], string>> = {
   funds_received: "bg-ok",
+  funds_sent: "bg-petrol",
+  send_failed: "bg-danger",
   conversion_executed: "bg-lime border border-petrol",
   conversion_failed: "bg-danger",
   quote_rejected: "bg-warn",

@@ -108,3 +108,15 @@ Last updated 2026-11-29 (second pass: plain-English product, manual conversion, 
 | Does Altana support it? | Yes: `execute({ session })` signs on the server, the account enforces limit/allowlist/expiry, relay fees paid in USD₮ | Same |
 
 Limits: GitHub scheduled workflows run at most every 5 minutes, are often delayed, may be skipped under load, and stop after 60 days without repo activity on public repos. Log scans on forno are capped at 5,000 blocks per call, so discovery needs a bounded window (sessions last at most 90 days) or a block-explorer logs API. The x402 budget counter would have to be rebuilt from on-chain transfers to the merchant.
+
+## Send (stablecoins to an external wallet)
+
+| Capability | Status | Notes |
+|---|---|---|
+| Tokens and network | implemented, tested (unit) | USD₮ + the verified local stablecoins in the registry, Celo only. Other chains and unknown tokens are refused by the server |
+| Recipient checks | implemented, tested (unit + E2E) | Format, checksum typo check, zero address, own wallet, token/exchange contracts refused; TRON/Bitcoin/Solana addresses named as "not supported"; warning for non-wallet smart contracts |
+| Balance + fee checks | implemented, tested (unit + E2E for the zero-balance case) | Live on-chain balance on the server; network fee from Altana `quoteExecute` (no passkey prompt); first transaction's one-time wallet setup shown separately |
+| Execution | implemented | The user's own passkey approves each transfer through their Altana wallet (`execute` with the admin passkey). The automatic-conversion key can't send: its allowlist has no `transfer` (boundaries test) |
+| Status | implemented, tested (unit) | "Complete" only when the receipt succeeded AND contains the exact Transfer; otherwise processing / failed. Never resent |
+| Testnet run | **awaiting testnet funds** | `tests/live/send.testnet.test.ts` runs the same transfer, quote, execute and receipt check on Celo Sepolia with a headless passkey. The Altana testnet relay's faucet can't mint USD₮ or test CELO, and faucet.celo.org needs a GitHub login + captcha |
+| Mainnet send from the browser | not run | Needs a funded wallet and your approval |

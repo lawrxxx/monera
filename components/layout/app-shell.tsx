@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, ArrowDownToLine, Home, RefreshCw, Settings, Zap } from "lucide-react";
+import { Activity, ArrowDownToLine, ArrowUpFromLine, Home, RefreshCw, Settings, Zap } from "lucide-react";
 import { Logo } from "@/components/shared/logo";
 import { useWallet } from "@/components/wallet/wallet-provider";
 import { cn, shortAddress } from "@/lib/utils";
@@ -9,6 +9,7 @@ import { cn, shortAddress } from "@/lib/utils";
 const NAV = [
   { href: "/dashboard", label: "Overview", icon: Home },
   { href: "/receive", label: "Receive", icon: ArrowDownToLine },
+  { href: "/send", label: "Send", icon: ArrowUpFromLine },
   { href: "/convert", label: "Convert", icon: RefreshCw },
   { href: "/automatic", label: "Automatic", icon: Zap },
   { href: "/activity", label: "Activity", icon: Activity },
@@ -65,14 +66,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {showNav && (
         <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 border-t rule bg-ivory pb-[env(safe-area-inset-bottom)] sm:hidden">
-          <ul className="grid grid-cols-5">
+          <ul className="grid grid-cols-6">
             {NAV.map((n) => {
               const active = isActive(n.href);
               const Icon = n.icon;
               return (
                 <li key={n.href}>
-                  <Link href={n.href} aria-current={active ? "page" : undefined} className={cn("flex flex-col items-center gap-1 py-2.5 text-[11px]", active ? "font-medium text-petrol" : "text-ink-muted")}>
-                    <span className={cn("flex h-7 w-11 items-center justify-center rounded-full", active && "bg-lime")}>
+                  <Link href={n.href} aria-current={active ? "page" : undefined} className={cn("flex flex-col items-center gap-1 py-2.5 text-[10.5px]", active ? "font-medium text-petrol" : "text-ink-muted")}>
+                    <span className={cn("flex h-7 w-10 items-center justify-center rounded-full", active && "bg-lime")}>
                       <Icon className="size-[18px]" />
                     </span>
                     {n.label}
