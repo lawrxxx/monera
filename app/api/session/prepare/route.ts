@@ -1,3 +1,4 @@
+import { rateLimit } from "@/lib/security/ratelimit";
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
 import { requireWallet } from "@/lib/security/auth";
@@ -21,17 +22,19 @@ const body = z.object({
  * and returns the exact permissions for the user to sign with their passkey.
  */
 export async function POST(req: Request) {
+  const limited = await rateLimit(req, "session-prepare", 10, 60);
+  if (limited) return limited;
   const a = await requireWallet();
   if ("response" in a) return a.response;
   const p = await parseJson(req, body);
   if ("response" in p) return p.response;
   try {
     const current = await sessions.current(a.wallet);
-    if (current && current.status === "active") return json({ error: "An agent session is already active. Revoke it before granting a new one." }, { status: 409 });
+    if (current && current.status === "active") return json({ error: "Automatic conversion is already on. Stop it first if you want to change your limits." }, { status: 409 });
     const cap = toAtomic(p.data.spendCap, USDT_DECIMALS);
     const x402 = toAtomic(p.data.x402Budget, USDT_DECIMALS);
-    if (cap < 1_000_000n) return json({ error: "Spend cap must be at least 1 USD₮ (Textile's minimum order)." }, { status: 400 });
-    if (x402 > cap) return json({ error: "The x402 budget cannot exceed the spend cap." }, { status: 400 });
+    if (cap < 1_000_000n) return json({ error: "The maximum amount must be at least 1 USDT (the smallest conversion possible)." }, { status: 400 });
+    if (x402 > cap) return json({ error: "The verification budget can't be larger than the maximum amount." }, { status: 400 });
     const keyNonce = randomBytes(16).toString("hex");
     const id = newId("ss");
     const identity = sessionIdentity(a.wallet, keyNonce);

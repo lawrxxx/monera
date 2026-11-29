@@ -47,34 +47,38 @@ await page.screenshot({ path: `${OUT}/04-receive.png`, fullPage: true });
 
 // Dashboard
 await page.goto(`${BASE}/dashboard`, { waitUntil: "networkidle" });
-await page.waitForSelector("text=Local balance");
-check("dashboard shows cNGN", (await page.locator("text=cNGN").count()) > 0);
+await page.waitForSelector("text=Waiting to be converted");
+check("overview shows local balance + USDT waiting", (await page.locator("text=cNGN").count()) > 0 && (await page.locator("text=What to do next").count()) === 1);
 await page.screenshot({ path: `${OUT}/05-dashboard.png`, fullPage: true });
 
 // Convert (live Textile preview)
 await page.goto(`${BASE}/convert`, { waitUntil: "networkidle" });
 await page.fill("#amt", "20");
-await page.waitForSelector("text=Textile preview", { timeout: 30000 }).then(() => check("convert shows live Textile preview", true)).catch(() => check("convert shows live Textile preview", false));
+await page.waitForSelector("text=Estimate only", { timeout: 30000 }).then(() => check("convert shows live estimate (labelled as estimate)", true)).catch(() => check("convert shows live estimate (labelled as estimate)", false));
+check("convert blocked with plain reason when balance is 0", (await page.locator("text=You don't have enough USDT available for this conversion.").count()) > 0);
 await page.screenshot({ path: `${OUT}/06-convert.png`, fullPage: true });
 
 // Agent: prepare + live grant quote (nothing signed on-chain)
 await page.goto(`${BASE}/agent`, { waitUntil: "networkidle" });
-await page.getByText("Review permission").click();
-await page.waitForSelector("text=Cost to grant", { timeout: 30000 });
-await page.waitForFunction(() => !document.body.innerText.includes("Pricing…"), null, { timeout: 60000 }).catch(() => {});
-const costText = await page.locator("text=Cost to grant").locator("..").innerText();
+check("/agent redirects to /automatic", page.url().endsWith("/automatic"));
+await page.getByRole("link", { name: "Turn on automatic conversion", exact: true }).click();
+await page.waitForURL("**/automatic/limits");
+await page.getByRole("button", { name: "Review", exact: true }).click();
+await page.waitForSelector("text=Check before you approve", { timeout: 30000 });
+await page.waitForFunction(() => !document.body.innerText.includes("Checking…"), null, { timeout: 60000 }).catch(() => {});
+const costText = await page.locator("text=One-time setup fee").locator("..").innerText();
 check("grant priced by Altana relay", /CELO/.test(costText), costText.replace(/\s+/g, " ").slice(0, 200));
 await page.screenshot({ path: `${OUT}/07-agent-review.png`, fullPage: true });
 
 // Settings + activity
 await page.goto(`${BASE}/settings`, { waitUntil: "networkidle" });
 await page.fill("#floor", "1400");
-await page.getByText("Save rules").click();
-await page.waitForSelector("text=Saved.", { timeout: 15000 }).then(() => check("settings saved", true)).catch(() => check("settings saved", false));
+await page.getByText("Save preferences").click();
+await page.waitForSelector("text=Preferences saved.", { timeout: 15000 }).then(() => check("settings saved", true)).catch(() => check("settings saved", false));
 await page.fill("#min", "50");
 await page.fill("#max", "10");
-await page.getByText("Save rules").click();
-await page.waitForSelector("text=minimum must not exceed maximum", { timeout: 15000 }).then(() => check("invalid settings rejected", true)).catch(() => check("invalid settings rejected", false));
+await page.getByText("Save preferences").click();
+await page.waitForSelector("text=The minimum per conversion can't be more than the maximum.", { timeout: 15000 }).then(() => check("invalid settings rejected", true)).catch(() => check("invalid settings rejected", false));
 await page.screenshot({ path: `${OUT}/08-settings.png`, fullPage: true });
 await page.goto(`${BASE}/activity`, { waitUntil: "networkidle" });
 await page.screenshot({ path: `${OUT}/09-activity.png`, fullPage: true });
@@ -107,13 +111,19 @@ const cookies = await ctx.cookies();
 const mobile2 = await browser.newContext({ ...devices["iPhone 13"] });
 await mobile2.addCookies(cookies);
 const mp2 = await mobile2.newPage();
-for (const [path, name] of [["/dashboard", "m-dashboard"], ["/receive", "m-receive"], ["/agent", "m-agent"], ["/convert", "m-convert"]]) {
+for (const [path, name] of [["/dashboard", "m-dashboard"], ["/receive", "m-receive"], ["/automatic", "m-automatic"], ["/automatic/limits", "m-limits"], ["/convert", "m-convert"], ["/activity", "m-activity"], ["/settings", "m-settings"]]) {
   await mp2.goto(`${BASE}${path}`, { waitUntil: "networkidle" });
   await mp2.waitForTimeout(1500);
   const overflow = await mp2.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   check(`no horizontal scroll on ${path} (mobile)`, overflow <= 1, `overflow ${overflow}px`);
   await mp2.screenshot({ path: `${OUT}/${name}.png`, fullPage: true });
 }
+await mp2.goto(`${BASE}/dashboard`, { waitUntil: "networkidle" });
+check("mobile bottom navigation visible", await mp2.locator('nav[aria-label="Main"].fixed').isVisible());
+check("settings reachable on mobile", await mp2.getByRole("link", { name: "Settings" }).isVisible());
+await mp2.locator('nav[aria-label="Main"].fixed').getByText("Automatic").click();
+await mp2.waitForURL("**/automatic");
+check("bottom nav navigates", mp2.url().endsWith("/automatic"));
 await browser.close();
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

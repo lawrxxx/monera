@@ -1,63 +1,87 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { Activity, ArrowDownToLine, Home, RefreshCw, Settings, Zap } from "lucide-react";
 import { Logo } from "@/components/shared/logo";
 import { useWallet } from "@/components/wallet/wallet-provider";
 import { cn, shortAddress } from "@/lib/utils";
 
 const NAV = [
-  { href: "/dashboard", label: "Overview" },
-  { href: "/receive", label: "Receive" },
-  { href: "/convert", label: "Convert" },
-  { href: "/agent", label: "Agent" },
-  { href: "/activity", label: "Activity" },
-  { href: "/settings", label: "Settings" },
+  { href: "/dashboard", label: "Overview", icon: Home },
+  { href: "/receive", label: "Receive", icon: ArrowDownToLine },
+  { href: "/convert", label: "Convert", icon: RefreshCw },
+  { href: "/automatic", label: "Automatic", icon: Zap },
+  { href: "/activity", label: "Activity", icon: Activity },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
-  const { status, view, signOut } = useWallet();
+  const { status, view } = useWallet();
   const showNav = status === "ready";
+  const isActive = (href: string) => path === href || path.startsWith(`${href}/`);
   return (
     <div className="min-h-dvh">
       <header className="sticky top-0 z-20 border-b rule bg-ivory/95 backdrop-blur-sm">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-          <Link href="/" aria-label="monera home">
+          <Link href={showNav ? "/dashboard" : "/"} aria-label="monera home">
             <Logo />
           </Link>
           {showNav && view && (
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-4">
               <span className="hidden items-center gap-2 text-xs text-ink-muted sm:inline-flex">
-                <span className="size-1.5 rounded-full bg-ok" aria-hidden /> Celo · <span className="font-mono">{shortAddress(view.wallet)}</span>
+                <span className="size-1.5 rounded-full bg-ok" aria-hidden /> <span className="font-mono">{shortAddress(view.wallet)}</span>
               </span>
-              <button onClick={signOut} className="text-xs text-ink-muted underline-offset-4 hover:underline">
-                Sign out
-              </button>
+              <Link href="/settings" aria-label="Settings" className={cn("inline-flex items-center gap-1.5 text-sm", isActive("/settings") ? "text-petrol" : "text-ink-muted hover:text-charcoal")}>
+                <Settings className="size-4" />
+                <span className="hidden sm:inline">Settings</span>
+              </Link>
             </div>
           )}
         </div>
         {showNav && (
-          <nav aria-label="App" className="mx-auto max-w-6xl overflow-x-auto px-4 sm:px-6">
-            <ul className="flex gap-6 text-sm">
-              {NAV.map((n) => {
-                const active = path === n.href;
-                return (
-                  <li key={n.href}>
-                    <Link href={n.href} className={cn("inline-block border-b-2 py-2.5 transition-colors", active ? "border-petrol font-medium text-petrol" : "border-transparent text-ink-muted hover:text-charcoal")} aria-current={active ? "page" : undefined}>
-                      {n.label}
-                    </Link>
-                  </li>
-                );
-              })}
+          <nav aria-label="Main" className="mx-auto hidden max-w-6xl px-4 sm:block sm:px-6">
+            <ul className="flex gap-7 text-sm">
+              {NAV.map((n) => (
+                <li key={n.href}>
+                  <Link href={n.href} className={cn("inline-block border-b-2 py-2.5 transition-colors", isActive(n.href) ? "border-petrol font-medium text-petrol" : "border-transparent text-ink-muted hover:text-charcoal")} aria-current={isActive(n.href) ? "page" : undefined}>
+                    {n.label === "Automatic" ? "Automatic conversion" : n.label}
+                  </Link>
+                </li>
+              ))}
             </ul>
           </nav>
         )}
       </header>
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">{children}</main>
+
       {view && !view.storage.durable && (
-        <div className="fixed inset-x-0 bottom-0 z-30 bg-warn px-4 py-2 text-center text-xs text-white">
-          Storage is not durable on this deployment (no Redis configured). Preferences and history may reset. On-chain state is unaffected.
+        <div className="border-b border-warn/30 bg-warn/10">
+          <p className="mx-auto max-w-6xl px-4 py-2 text-xs text-warn sm:px-6">
+            Saved settings on this site can reset because permanent storage isn&apos;t connected yet. Your money and payment history on the Celo network are not affected.
+          </p>
         </div>
+      )}
+
+      <main className={cn("mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10", showNav && "pb-28 sm:pb-10")}>{children}</main>
+
+      {showNav && (
+        <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 border-t rule bg-ivory pb-[env(safe-area-inset-bottom)] sm:hidden">
+          <ul className="grid grid-cols-5">
+            {NAV.map((n) => {
+              const active = isActive(n.href);
+              const Icon = n.icon;
+              return (
+                <li key={n.href}>
+                  <Link href={n.href} aria-current={active ? "page" : undefined} className={cn("flex flex-col items-center gap-1 py-2.5 text-[11px]", active ? "font-medium text-petrol" : "text-ink-muted")}>
+                    <span className={cn("flex h-7 w-11 items-center justify-center rounded-full", active && "bg-lime")}>
+                      <Icon className="size-[18px]" />
+                    </span>
+                    {n.label}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
       )}
     </div>
   );

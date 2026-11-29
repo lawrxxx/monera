@@ -22,6 +22,8 @@ export interface KV {
   sadd(key: string, member: string): Promise<void>;
   smembers(key: string): Promise<string[]>;
   srem(key: string, member: string): Promise<void>;
+  /** Atomic increment; the TTL is set when the key is created. */
+  incr(key: string, ttlSeconds: number): Promise<number>;
 }
 
 function redisEnv(): { url: string; token: string } | null {
@@ -60,6 +62,11 @@ class RedisKV implements KV {
   }
   async srem(key: string, member: string) {
     await this.r.srem(key, member);
+  }
+  async incr(key: string, ttlSeconds: number) {
+    const n = await this.r.incr(key);
+    if (n === 1) await this.r.expire(key, ttlSeconds);
+    return n;
   }
 }
 
@@ -152,6 +159,14 @@ class FileKV implements KV {
   srem(key: string, member: string) {
     return this.op((d) => {
       d.sets[key] = (d.sets[key] ?? []).filter((m) => m !== member);
+    }, true);
+  }
+  incr(key: string, ttlSeconds: number) {
+    return this.op((d) => {
+      const e = this.live(d, key);
+      const n = (typeof e?.v === "number" ? e.v : 0) + 1;
+      d.kv[key] = { v: n, exp: e?.exp ?? Date.now() + ttlSeconds * 1000 };
+      return n;
     }, true);
   }
 }

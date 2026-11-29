@@ -1,3 +1,4 @@
+import { rateLimit } from "@/lib/security/ratelimit";
 import { z } from "zod";
 import { getAddress } from "viem";
 import { setWalletCookie, verifyAssertion } from "@/lib/security/auth";
@@ -21,6 +22,8 @@ const body = z.object({
 });
 
 export async function POST(req: Request) {
+  const limited = await rateLimit(req, "auth-verify", 10, 60);
+  if (limited) return limited;
   const p = await parseJson(req, body);
   if ("response" in p) return p.response;
   try {

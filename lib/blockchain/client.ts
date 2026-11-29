@@ -29,12 +29,31 @@ export interface IncomingTransfer {
   blockNumber: bigint;
 }
 
+/** forno.celo.org refuses eth_getLogs ranges over 5,000 blocks ("max block range 5000"). */
+export const LOG_CHUNK = 5_000n;
+
+async function transferLogs(token: Address, to: Address, fromBlock: bigint, toBlock: bigint) {
+  return publicClient().getLogs({ address: token, event: TRANSFER, args: { to }, fromBlock, toBlock });
+}
+
 /**
- * Incoming ERC-20 transfers to `to` since `fromBlock`. Bounded to a window
- * public RPCs serve; the caller persists the cursor so nothing is double-counted.
+ * Incoming ERC-20 transfers to `to` in [fromBlock, toBlock], scanned in
+ * 5,000-block chunks (the RPC's limit), a few chunks at a time. Throws if any
+ * chunk fails, so the caller never advances its cursor past unread blocks.
  */
+export function chunkRanges(fromBlock: bigint, toBlock: bigint, size = LOG_CHUNK): [bigint, bigint][] {
+  const ranges: [bigint, bigint][] = [];
+  for (let a = fromBlock; a <= toBlock; a += size) ranges.push([a, a + size - 1n > toBlock ? toBlock : a + size - 1n]);
+  return ranges;
+}
+
 export async function incomingTransfers(token: Address, to: Address, fromBlock: bigint, toBlock: bigint): Promise<IncomingTransfer[]> {
-  const logs = await publicClient().getLogs({ address: token, event: TRANSFER, args: { to }, fromBlock, toBlock });
+  const ranges = chunkRanges(fromBlock, toBlock);
+  const logs = [];
+  for (let i = 0; i < ranges.length; i += 4) {
+    const batch = await Promise.all(ranges.slice(i, i + 4).map(([a, b]) => transferLogs(token, to, a, b)));
+    logs.push(...batch.flat());
+  }
   return logs.map((l) => ({
     hash: l.transactionHash as Hex,
     logIndex: Number(l.logIndex),

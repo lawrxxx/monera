@@ -127,10 +127,10 @@ export const x402Payments = {
   list: (a: Address, n = 50) => kv().lrange<X402PaymentRecord>(`x402:${w(a)}`, 0, n - 1),
 };
 
-/** Per-wallet scan cursor for incoming transfers. */
+/** Per-wallet, per-token scan cursors: `fwd` = highest block scanned, `back` = lowest block backfilled. */
 export const cursors = {
-  get: (a: Address) => kv().get<string>(`cursor:${w(a)}`),
-  set: (a: Address, block: bigint) => kv().set(`cursor:${w(a)}`, block.toString()),
+  get: (a: Address, token: string, dir: "fwd" | "back") => kv().get<string>(`cursor:${dir}:${w(a)}:${token.toLowerCase()}`),
+  set: (a: Address, token: string, dir: "fwd" | "back", block: bigint) => kv().set(`cursor:${dir}:${w(a)}:${token.toLowerCase()}`, block.toString()),
 };
 
 /** Short-lived lock so two agent runs never act on one wallet at once. */

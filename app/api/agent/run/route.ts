@@ -1,3 +1,4 @@
+import { rateLimit } from "@/lib/security/ratelimit";
 import { requireWallet } from "@/lib/security/auth";
 import { runAgent } from "@/lib/agent/run";
 import { json, serverError } from "@/lib/validation/http";
@@ -7,6 +8,8 @@ export const dynamic = "force-dynamic";
 
 /** trigger "manual" = the user pressed convert; "auto" = the open dashboard's periodic check (respects auto-convert). */
 export async function POST(req: Request) {
+  const limited = await rateLimit(req, "agent-run", 8, 60);
+  if (limited) return limited;
   const a = await requireWallet();
   if ("response" in a) return a.response;
   const body = (await req.json().catch(() => ({}))) as { trigger?: string };

@@ -73,16 +73,16 @@ export interface PlanInput {
   trigger: "auto" | "manual";
 }
 
-const usd = (a: bigint) => `${(Number(a) / 1e6).toFixed(2)} USD₮`;
+const usd = (a: bigint) => `${(Number(a) / 1e6).toFixed(2)} USDT`;
 
 /** Session gate. Any failure here stops the agent before it asks anyone for a price. */
 export function checkSession(s: SessionView, nowS: number): Decision | null {
-  if (!s.exists || s.status === "none") return { action: "stop", code: "session_missing", reason: "No agent permissions are active. Activate the agent to let it convert." };
-  if (s.status === "revoked" || s.onChainPresent === false) return { action: "stop", code: "session_revoked", reason: "The agent's permission was revoked on-chain, so it can no longer act." };
-  if (s.status !== "active") return { action: "stop", code: "session_missing", reason: `The agent session is ${s.status}, not active.` };
-  if (nowS >= s.expiry) return { action: "stop", code: "session_expired", reason: "The agent's permission has expired. Grant a new one to continue." };
-  if (s.paused) return { action: "stop", code: "session_paused", reason: "You paused the agent. It will not convert until you resume it." };
-  if (s.onChainPresent === null) return { action: "retry_later", code: "session_unverifiable", reason: "Could not confirm the session on-chain right now. The agent waits rather than act on an unverified permission.", retryAfterMs: 60_000 };
+  if (!s.exists || s.status === "none") return { action: "stop", code: "session_missing", reason: "Automatic conversion is off. Turn it on to let monera convert for you." };
+  if (s.status === "revoked" || s.onChainPresent === false) return { action: "stop", code: "session_revoked", reason: "Automatic conversion was stopped, so monera can no longer convert for you." };
+  if (s.status !== "active") return { action: "stop", code: "session_missing", reason: "Automatic conversion is not turned on yet." };
+  if (nowS >= s.expiry) return { action: "stop", code: "session_expired", reason: "Automatic conversion has expired. Turn it on again to continue." };
+  if (s.paused) return { action: "stop", code: "session_paused", reason: "You paused automatic conversion. Nothing will be converted until you resume it." };
+  if (s.onChainPresent === null) return { action: "retry_later", code: "session_unverifiable", reason: "We couldn't confirm your settings with the network just now. monera will wait and try again. Your funds are safe.", retryAfterMs: 60_000 };
   return null;
 }
 
@@ -90,30 +90,30 @@ export function checkSession(s: SessionView, nowS: number): Decision | null {
 export function planConversion(i: PlanInput): Decision {
   const gate = checkSession(i.session, i.nowS);
   if (gate) return gate;
-  if (i.trigger === "auto" && !i.prefs.autoConvert) return { action: "skip", code: "auto_off", reason: "Automatic conversion is off. Funds stay in USD₮ until you convert manually." };
-  if (!i.corridorLive) return { action: "wait", code: "corridor_unavailable", reason: "Your currency has no live Textile liquidity right now. The agent will check again.", retryAfterMs: 5 * 60_000 };
+  if (i.trigger === "auto" && !i.prefs.autoConvert) return { action: "skip", code: "auto_off", reason: "Automatic conversion is off. Your money stays in USDT until you convert it." };
+  if (!i.corridorLive) return { action: "wait", code: "corridor_unavailable", reason: "No exchange rate is available for your currency right now. monera will check again later. Your funds are safe.", retryAfterMs: 5 * 60_000 };
 
   const minimum = i.prefs.minConvertAtomic > TEXTILE_MIN_SELL_ATOMIC ? i.prefs.minConvertAtomic : TEXTILE_MIN_SELL_ATOMIC;
-  if (i.balanceAtomic < minimum) return { action: "skip", code: "below_minimum", reason: `Balance ${usd(i.balanceAtomic)} is below your minimum of ${usd(minimum)}.` };
+  if (i.balanceAtomic < minimum) return { action: "skip", code: "below_minimum", reason: `You have ${usd(i.balanceAtomic)}, which is below your minimum of ${usd(minimum)}. Nothing to convert yet.` };
 
-  if (!i.authorityReadable) return { action: "retry_later", code: "session_unverifiable", reason: "Could not read the agent's remaining spend authority on-chain. Waiting instead of guessing.", retryAfterMs: 60_000 };
+  if (!i.authorityReadable) return { action: "retry_later", code: "session_unverifiable", reason: "We couldn't check how much monera can still convert today. It will wait instead of guessing.", retryAfterMs: 60_000 };
   const reserve = i.feeReserveAtomic ?? DEFAULT_FEE_RESERVE_ATOMIC;
   const spendable = i.remainingAuthorityAtomic > reserve ? i.remainingAuthorityAtomic - reserve : 0n;
-  if (spendable < minimum) return { action: "stop", code: "no_authority", reason: `The agent has ${usd(i.remainingAuthorityAtomic)} of spend authority left this period, not enough for a conversion plus fees. It stops; it will not split orders to get around your limit.` };
+  if (spendable < minimum) return { action: "stop", code: "no_authority", reason: `monera has reached the maximum amount you allowed for this period (${usd(i.remainingAuthorityAtomic)} left, not enough for a conversion plus fees). It will not go over your limit.` };
 
   let amount = i.balanceAtomic;
   const caps: string[] = [];
   if (amount > i.prefs.maxConvertAtomic) {
     amount = i.prefs.maxConvertAtomic;
-    caps.push(`your per-conversion maximum of ${usd(i.prefs.maxConvertAtomic)}`);
+    caps.push(`your maximum per conversion (${usd(i.prefs.maxConvertAtomic)})`);
   }
   if (amount > spendable) {
     amount = spendable;
-    caps.push(`the agent's remaining authority (${usd(spendable)} after fee headroom)`);
+    caps.push(`what is left of your allowance for this period (${usd(spendable)} after network fees)`);
   }
-  if (amount < minimum) return { action: "skip", code: "below_minimum", reason: `After limits, only ${usd(amount)} could be converted, below the minimum.` };
+  if (amount < minimum) return { action: "skip", code: "below_minimum", reason: `After your limits, only ${usd(amount)} could be converted, which is below the minimum.` };
   if (caps.length) return { action: "convert", code: "ready_capped", amountAtomic: amount, reason: `Converting ${usd(amount)}, limited by ${caps.join(" and ")}.` };
-  return { action: "convert", code: "ready", amountAtomic: amount, reason: `Converting ${usd(amount)}, the full balance.` };
+  return { action: "convert", code: "ready", amountAtomic: amount, reason: `Converting your full balance of ${usd(amount)}.` };
 }
 
 export interface QuoteView {
@@ -130,14 +130,14 @@ export interface QuoteView {
 export const MIN_QUOTE_TTL_MS = 8_000;
 
 export function evaluateQuote(q: QuoteView, prefs: Prefs, nowMs: number): Decision {
-  if (!q.takerMatches || !q.sellTokenMatches || !q.buyTokenMatches) return { action: "stop", code: "quote_mismatch", reason: "The quote does not match the request (taker or tokens differ). Rejected." };
-  if (q.takerPaysAtomic > q.requestedAtomic) return { action: "stop", code: "quote_mismatch", reason: "The quote would take more USD₮ than requested. Rejected." };
-  if (nowMs >= q.expiresAtMs) return { action: "retry_later", code: "quote_expired", reason: "The quote expired before it could be used. Requesting a new one.", retryAfterMs: 0 };
-  if (q.expiresAtMs - nowMs < MIN_QUOTE_TTL_MS) return { action: "retry_later", code: "quote_too_close_to_expiry", reason: "The quote expires too soon to approve and swap safely. Requesting a fresh one.", retryAfterMs: 0 };
+  if (!q.takerMatches || !q.sellTokenMatches || !q.buyTokenMatches) return { action: "stop", code: "quote_mismatch", reason: "The exchange offer didn't match what monera asked for, so it was declined." };
+  if (q.takerPaysAtomic > q.requestedAtomic) return { action: "stop", code: "quote_mismatch", reason: "The exchange offer would have used more USDT than requested, so it was declined." };
+  if (nowMs >= q.expiresAtMs) return { action: "retry_later", code: "quote_expired", reason: "The exchange rate expired before it could be used. Asking for a new one.", retryAfterMs: 0 };
+  if (q.expiresAtMs - nowMs < MIN_QUOTE_TTL_MS) return { action: "retry_later", code: "quote_too_close_to_expiry", reason: "The exchange rate was about to expire. Asking for a fresh one to be safe.", retryAfterMs: 0 };
   if (prefs.rateFloor !== null && q.rate < prefs.rateFloor) {
-    return { action: "wait", code: "quote_below_floor", reason: `Textile offered ${fmtRate(q.rate)} per USD₮, below your floor of ${fmtRate(prefs.rateFloor)}. Waiting for a better rate.`, retryAfterMs: 10 * 60_000 };
+    return { action: "wait", code: "quote_below_floor", reason: `The rate offered was ${fmtRate(q.rate)} per USDT, below your minimum of ${fmtRate(prefs.rateFloor)}. monera is waiting for a better rate.`, retryAfterMs: 10 * 60_000 };
   }
-  return { action: "convert", code: "quote_ok", reason: `Rate ${fmtRate(q.rate)} per USD₮${prefs.rateFloor !== null ? ` meets your floor of ${fmtRate(prefs.rateFloor)}` : ""}. Accepting.` };
+  return { action: "convert", code: "quote_ok", reason: `Rate ${fmtRate(q.rate)} per USDT${prefs.rateFloor !== null ? ` meets your minimum of ${fmtRate(prefs.rateFloor)}` : ""}. Accepted.` };
 }
 
 export interface NoQuoteView {
@@ -151,18 +151,18 @@ export interface NoQuoteView {
 
 export function onNoQuote(n: NoQuoteView, prefs: Prefs): Decision {
   const max = n.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
-  if (n.attempts >= max) return { action: "stop", code: "attempts_exhausted", reason: `No quote after ${n.attempts} attempts. The agent stops for this conversion and will try again on the next run.` };
+  if (n.attempts >= max) return { action: "stop", code: "attempts_exhausted", reason: `No exchange rate after ${n.attempts} tries. monera will try again later. Your funds are safe.` };
 
   // Textile never fills a partial; it reports the depth available. Retry at that size if the user accepts partials.
   if (n.availableSellAtomic !== null && n.availableSellAtomic < n.requestedAtomic) {
     const minimum = prefs.minConvertAtomic > TEXTILE_MIN_SELL_ATOMIC ? prefs.minConvertAtomic : TEXTILE_MIN_SELL_ATOMIC;
     if (prefs.allowPartial && n.availableSellAtomic >= minimum) {
-      return { action: "convert_partial", code: "no_quote_split", amountAtomic: n.availableSellAtomic, reason: `Only ${usd(n.availableSellAtomic)} of liquidity is available. Converting that part now; the rest waits for the next run.` };
+      return { action: "convert_partial", code: "no_quote_split", amountAtomic: n.availableSellAtomic, reason: `Only ${usd(n.availableSellAtomic)} can be exchanged right now. Converting that part now; the rest will be converted later.` };
     }
-    return { action: "wait", code: "no_quote_wait", reason: prefs.allowPartial ? `Available liquidity (${usd(n.availableSellAtomic)}) is below your minimum. Waiting.` : `Only ${usd(n.availableSellAtomic)} is available and you turned off partial conversions. Waiting.`, retryAfterMs: 5 * 60_000 };
+    return { action: "wait", code: "no_quote_wait", reason: prefs.allowPartial ? `Only ${usd(n.availableSellAtomic)} can be exchanged right now, below your minimum. Waiting.` : `Only ${usd(n.availableSellAtomic)} can be exchanged right now and you turned off partial conversions. Waiting.`, retryAfterMs: 5 * 60_000 };
   }
-  if (n.reason === "no_makers_online") return { action: "wait", code: "no_quote_wait", reason: "No market makers are online for this currency. Backing off before asking again.", retryAfterMs: n.retryAfterMs ?? 5 * 60_000 };
-  return { action: "retry_later", code: "no_quote_retry", reason: n.retryAfterMs ? `Liquidity is briefly reserved by another quote. Retrying in ${Math.ceil(n.retryAfterMs / 1000)}s.` : "Makers did not return a usable quote in time. Retrying.", retryAfterMs: n.retryAfterMs ?? 2_000 };
+  if (n.reason === "no_makers_online") return { action: "wait", code: "no_quote_wait", reason: "No exchange partners are available for this currency right now. monera will try again later.", retryAfterMs: n.retryAfterMs ?? 5 * 60_000 };
+  return { action: "retry_later", code: "no_quote_retry", reason: n.retryAfterMs ? `The exchange is busy. Trying again in ${Math.ceil(n.retryAfterMs / 1000)} seconds.` : "No exchange rate came back in time. Trying again.", retryAfterMs: n.retryAfterMs ?? 2_000 };
 }
 
 export interface X402View {
@@ -174,10 +174,10 @@ export interface X402View {
 }
 
 export function evaluateX402(x: X402View): Decision {
-  if (x.asset.toLowerCase() !== x.expectedAsset.toLowerCase()) return { action: "stop", code: "x402_wrong_asset", reason: "The service asked to be paid in an unexpected token. Payment refused." };
-  if (x.priceAtomic > x.maxPriceAtomic) return { action: "stop", code: "x402_over_max_price", reason: `The service asked ${usd(x.priceAtomic)}, above the ${usd(x.maxPriceAtomic)} per-call ceiling. Payment refused.` };
-  if (x.priceAtomic > x.budgetRemainingAtomic) return { action: "stop", code: "x402_over_budget", reason: `Paying ${usd(x.priceAtomic)} would exceed the remaining x402 budget of ${usd(x.budgetRemainingAtomic)}. Payment refused.` };
-  return { action: "convert", code: "x402_ok", reason: `Paying ${usd(x.priceAtomic)} from the x402 budget (${usd(x.budgetRemainingAtomic)} left).` };
+  if (x.asset.toLowerCase() !== x.expectedAsset.toLowerCase()) return { action: "stop", code: "x402_wrong_asset", reason: "The verification service asked for payment in an unexpected token, so monera refused." };
+  if (x.priceAtomic > x.maxPriceAtomic) return { action: "stop", code: "x402_over_max_price", reason: `The verification service asked for ${usd(x.priceAtomic)}, more than the ${usd(x.maxPriceAtomic)} limit per check, so monera refused.` };
+  if (x.priceAtomic > x.budgetRemainingAtomic) return { action: "stop", code: "x402_over_budget", reason: `Paying ${usd(x.priceAtomic)} would go over your verification budget (${usd(x.budgetRemainingAtomic)} left), so monera refused.` };
+  return { action: "convert", code: "x402_ok", reason: `Paying ${usd(x.priceAtomic)} from your verification budget (${usd(x.budgetRemainingAtomic)} left).` };
 }
 
 export function fmtRate(r: number): string {

@@ -30,4 +30,5 @@ export interface WalletView {
   balances: { usdtAtomic: string | null; localAtomic: string | null; celoWei: string | null };
   session: SessionView | null;
   storage: { driver: "redis" | "file"; durable: boolean };
+  services: { verification: boolean; textilePartnerKey: boolean; manualConversion: boolean };
 }

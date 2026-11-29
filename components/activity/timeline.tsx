@@ -17,7 +17,7 @@ const DOT: Partial<Record<ActivityEvent["kind"], string>> = {
 };
 
 export function Timeline({ events, compact = false }: { events: ActivityEvent[]; compact?: boolean }) {
-  if (!events.length) return <p className="border-y rule py-8 text-center text-sm text-ink-muted">Nothing yet. Activity appears here as soon as funds arrive or the agent acts.</p>;
+  if (!events.length) return <p className="border-y rule py-8 text-center text-sm text-ink-muted">No activity yet. Payments and conversions will appear here.</p>;
   return (
     <ol className="border-t rule">
       {events.map((e) => (
@@ -33,7 +33,7 @@ export function Timeline({ events, compact = false }: { events: ActivityEvent[];
             {!compact && <p className="mt-0.5 text-sm text-ink-muted">{e.detail}</p>}
             {e.txHash && (
               <div className="mt-1">
-                <TxLink hash={e.txHash} />
+                <TxLink hash={e.txHash} label="View on Celoscan" />
               </div>
             )}
           </div>

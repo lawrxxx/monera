@@ -44,10 +44,10 @@ export default function Home() {
               </div>
             </div>
 
-            {/* Flow: USD₮ -> agent -> local */}
+            {/* Flow: USDT -> monera -> local */}
             <div aria-label="How money moves" className="border rule-dark">
-              <FlowRow k="01" label="You receive" value="USD₮" note="from anyone, on Celo" />
-              <FlowRow k="02" label="Your agent" value="monera" note="gets a Textile FX quote, checks it against your rules" accent />
+              <FlowRow k="01" label="You receive" value="USDT" note="from anyone, on Celo" />
+              <FlowRow k="02" label="monera converts" value="monera" note="when the exchange rate meets your rules" accent />
               <FlowRow k="03" label="You hold" value="cNGN" note="or IDRX, wARS, wBRL and more" last />
             </div>
           </div>
@@ -58,13 +58,13 @@ export default function Home() {
       <section className="mx-auto max-w-6xl px-4 py-20 sm:px-6">
         <div className="grid gap-x-10 gap-y-10 md:grid-cols-3">
           <Point n="1" title="Receive international stablecoins">
-            Share one address. Anyone, anywhere, can send you USD₮ on Celo. Receiving never depends on the agent, so your address keeps working whatever you decide about automation.
+            Share one address. Anyone, anywhere, can send you USDT on the Celo network. Your address keeps working whether automatic conversion is on or off.
           </Point>
           <Point n="2" title="Convert into your local currency">
-            Pick the currency you want to hold. Your agent asks Textile FX, a network of professional market makers, for a firm price and converts only when it meets your terms.
+            Pick the currency you want to hold. monera checks the exchange rate and converts only when it meets your terms, automatically if you want.
           </Point>
-          <Point n="3" title="Control the agent">
-            The agent gets a separate, limited key: a spending cap, a short list of contracts it may touch, and an expiry. Revoke it in one transaction and it stops.
+          <Point n="3" title="Stay in control">
+            You choose the maximum amount, the minimum rate and how long automatic conversion stays on. Stop it whenever you want. It&apos;s always your wallet.
           </Point>
         </div>
       </section>
@@ -76,10 +76,10 @@ export default function Home() {
           <h2 className="mt-2 max-w-2xl text-3xl font-semibold tracking-[-0.02em] text-petrol">Four steps, then it runs on its own.</h2>
           <ol className="mt-10 grid gap-0 border-t rule md:grid-cols-4 md:border-l">
             {[
-              ["Create your wallet", "A smart wallet secured by your device passkey — Face ID, Touch ID or your PIN. No seed phrase. Built on Altana."],
-              ["Choose your currency", "Nigeria → cNGN, Indonesia → IDRX, Argentina → wARS, Brazil → wBRL, and every other live Textile corridor."],
-              ["Set the agent's limits", "How much it may convert, for how long, the lowest rate you accept, and a small budget for paid checks."],
-              ["Get paid, get local", "When USD₮ arrives the agent quotes, checks, converts and shows you the transaction on Celoscan."],
+              ["Create your wallet", "Protected by Face ID, your fingerprint or your device PIN. No password or recovery phrase to remember."],
+              ["Choose your currency", "Nigeria → cNGN, Indonesia → IDRX, Argentina → wARS, Brazil → wBRL, and more."],
+              ["Set your limits", "How much monera can convert, the lowest rate you accept, and how long automatic conversion stays on."],
+              ["Get paid, get local", "When USDT arrives, monera converts it when your rules are met and shows you exactly what happened."],
             ].map(([t, d], i) => (
               <li key={t} className="border-b rule p-6 md:border-r md:border-b-0">
                 <span className="num font-mono text-xs text-teal-700">0{i + 1}</span>
@@ -96,9 +96,9 @@ export default function Home() {
         <div className="grid gap-10 lg:grid-cols-[1fr_2fr] [&>*]:min-w-0">
           <div>
             <p className="text-xs font-medium uppercase tracking-[0.14em] text-teal-700">Currencies</p>
-            <h2 className="mt-2 text-3xl font-semibold tracking-[-0.02em] text-petrol">Live corridors, checked now.</h2>
+            <h2 className="mt-2 text-3xl font-semibold tracking-[-0.02em] text-petrol">Currencies you can receive in.</h2>
             <p className="mt-4 text-[15px] leading-relaxed text-ink-muted">
-              Every currency here is listed in Textile&apos;s official address book and its token was read from Celo. Liquidity is checked live; a currency with no market makers online says so instead of showing a number.
+              Rates are checked live. If a currency can&apos;t be exchanged right now, it says so instead of showing a number.
             </p>
           </div>
           <LiveCorridorTable />
@@ -110,27 +110,27 @@ export default function Home() {
         <div className="mx-auto grid max-w-6xl gap-12 px-4 py-20 sm:px-6 lg:grid-cols-2">
           <div>
             <p className="text-xs font-medium uppercase tracking-[0.14em] text-teal">Control</p>
-            <h2 className="mt-2 text-3xl font-semibold tracking-[-0.02em]">Your money. The agent&apos;s permission.</h2>
+            <h2 className="mt-2 text-3xl font-semibold tracking-[-0.02em]">Your money. Your rules.</h2>
             <p className="mt-4 text-[15px] leading-relaxed text-ivory/70">
-              You own the wallet; the agent holds a permission slip. The rules below are enforced by your wallet&apos;s smart contract on Celo, not by a promise from us. A call outside them is refused before it can run.
+              You own your wallet. When you turn on automatic conversion, you give monera secure, limited access with limits you choose. Your wallet itself enforces them, so monera can&apos;t go past them.
             </p>
             <ul className="mt-8 space-y-3 text-sm text-ivory/80">
-              <li className="flex gap-3"><span className="mt-2 size-1.5 shrink-0 bg-lime" />The agent cannot change its own limits or grant itself new ones.</li>
-              <li className="flex gap-3"><span className="mt-2 size-1.5 shrink-0 bg-lime" />The agent&apos;s key is not your key: revoking it never locks you out.</li>
-              <li className="flex gap-3"><span className="mt-2 size-1.5 shrink-0 bg-lime" />Paid services the agent buys (x402) come out of a separate, visible budget.</li>
+              <li className="flex gap-3"><span className="mt-2 size-1.5 shrink-0 bg-lime" />monera can&apos;t change your limits or send your money to anyone.</li>
+              <li className="flex gap-3"><span className="mt-2 size-1.5 shrink-0 bg-lime" />Stopping automatic conversion never locks you out of your wallet.</li>
+              <li className="flex gap-3"><span className="mt-2 size-1.5 shrink-0 bg-lime" />Optional safety checks come out of a small, separate budget you set.</li>
             </ul>
           </div>
           <div className="border rule-dark font-mono text-[13px]">
             <div className="flex items-center justify-between border-b rule-dark px-5 py-3 text-xs uppercase tracking-[0.14em] text-ivory/50">
-              <span>Agent permission</span>
+              <span>What you&apos;re allowing</span>
               <span className="text-lime">example</span>
             </div>
             {[
-              ["Spending cap", "50.00 USD₮ / day"],
-              ["Tokens", "USD₮ (approve only)"],
-              ["Contracts", "Textile reactor · vault executor"],
-              ["Paid services", "0.10 USD₮ budget"],
-              ["Expires", "in 7 days"],
+              ["Maximum it can convert", "50 USDT per day"],
+              ["Converts into", "cNGN"],
+              ["Minimum rate", "1,400 cNGN per USDT"],
+              ["Safety checks budget", "0.10 USDT"],
+              ["Stays on for", "7 days"],
             ].map(([k, v]) => (
               <div key={k} className="flex justify-between gap-4 border-b rule-dark px-5 py-3">
                 <span className="text-ivory/55">{k}</span>
@@ -138,8 +138,8 @@ export default function Home() {
               </div>
             ))}
             <div className="flex items-center justify-between px-5 py-4">
-              <span className="text-ivory/55">Revoke</span>
-              <span className="bg-lime px-2 py-0.5 text-petrol">one transaction</span>
+              <span className="text-ivory/55">Stop anytime</span>
+              <span className="bg-lime px-2 py-0.5 text-petrol">one tap</span>
             </div>
           </div>
         </div>
@@ -149,23 +149,32 @@ export default function Home() {
         <div className="flex flex-col items-start justify-between gap-6 border-t rule pt-10 sm:flex-row sm:items-center">
           <div>
             <h2 className="text-2xl font-semibold tracking-[-0.02em] text-petrol">Ready to receive?</h2>
-            <p className="mt-1 text-ink-muted">Create a wallet in under a minute. Your passkey is the only key.</p>
+            <p className="mt-1 text-ink-muted">Create a wallet in under a minute. No password to remember.</p>
           </div>
           <div className="flex gap-3">
             <Button asChild size="lg" variant="dark">
               <Link href="/start">Get started <ArrowRight /></Link>
             </Button>
-            <Button asChild size="lg" variant="outline">
-              <Link href="/demo">Try the demo</Link>
-            </Button>
           </div>
         </div>
+      </section>
+
+      <section id="tech" className="mx-auto max-w-6xl px-4 pb-16 sm:px-6">
+        <details className="border-t rule pt-6 text-sm text-ink-muted">
+          <summary className="cursor-pointer font-medium text-charcoal">How it works, technically</summary>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <p><span className="font-medium text-charcoal">Altana</span> provides your wallet (a smart wallet secured by your passkey) and the secure, limited access monera uses for automatic conversion: a spending limit, approved contracts and an expiry, enforced by the wallet itself.</p>
+            <p><span className="font-medium text-charcoal">Textile FX</span> provides exchange rates from professional market makers and settles each conversion on-chain.</p>
+            <p><span className="font-medium text-charcoal">Celo</span> is the network where your money and every conversion live. Every transaction can be checked on Celoscan.</p>
+            <p><span className="font-medium text-charcoal">x402</span> lets monera pay small fees for safety checks before converting, from a separate budget you set.</p>
+          </div>
+        </details>
       </section>
 
       <footer className="border-t rule">
         <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-8 text-xs text-ink-muted sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <Logo />
-          <p>Wallets by Altana · FX by Textile · Settles on Celo. monera does not hold your funds and does not offer bank deposits.</p>
+          <p>monera never holds your money and does not accept bank transfers. <a href="#tech" className="underline">How it works</a>.</p>
         </div>
       </footer>
     </div>

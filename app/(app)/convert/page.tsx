@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { CheckCircle2 } from "lucide-react";
 import { RequireWallet } from "@/components/wallet/require-wallet";
 import { useWallet } from "@/components/wallet/wallet-provider";
 import type { WalletView } from "@/components/wallet/types";
@@ -14,159 +15,266 @@ import { TxLink } from "@/components/shared/explorer-link";
 import { useActivity } from "@/components/activity/use-activity";
 import { fmtRate, fmtUnits, timeAgo } from "@/lib/utils";
 import { agentStatus } from "@/components/agent/status";
+import { CONVERSION_LABEL } from "@/components/activity/labels";
 
-type PreviewRes = { status: "preview" | "no_quote"; buyAmount?: string; takerPays?: string; feeAmount?: string; reason?: string; availableSellAmount?: string; rate: number | null; tokenDecimals: number; at: string; error?: string };
+type Estimate = { status: "preview" | "no_quote"; buyAmount?: string; takerPays?: string; feeAmount?: string; reason?: string; availableSellAmount?: string; rate: number | null; at: string; error?: string };
+type Confirmed = { taskId: string; calls: { to: `0x${string}`; data: `0x${string}`; value: string }[]; quote: { takerPays: string; buyAmount: string; feeAmount: string; rate: number; expiresAt: string } };
+type Done = { status: "settled" | "failed" | "pending"; receivedAtomic?: string; error?: string; txHash?: string; spent: string; fee: string };
 
 export default function Convert() {
   return <RequireWallet>{(v) => <ConvertInner v={v} />}</RequireWallet>;
 }
 
-const TONE = { settled: "live", failed: "danger", rejected: "danger", waiting: "warn", quoted: "neutral", approving: "neutral", swapping: "neutral", evaluating: "neutral" } as const;
-
 function ConvertInner({ v }: { v: WalletView }) {
-  const { refresh } = useWallet();
+  const { refresh, stored } = useWallet();
   const { data, reload } = useActivity();
   const c = v.corridor;
-  const [amount, setAmount] = useState(() => {
-    const b = Number(v.balances.usdtAtomic ?? "0") / 1e6;
-    return b >= 1 ? String(Math.floor(b * 100) / 100) : "10";
-  });
-  const [pvState, setPv] = useState<PreviewRes | null>(null);
+  const balance = BigInt(v.balances.usdtAtomic ?? "0");
+  const [amount, setAmount] = useState(() => (balance >= 1_000_000n ? String(Math.floor(Number(balance) / 1e4) / 100) : "10"));
+  const [est, setEst] = useState<Estimate | null>(null);
   const [loading, setLoading] = useState(false);
-  const [running, setRunning] = useState(false);
-  const [runMsg, setRunMsg] = useState<string | null>(null);
+  const [confirmed, setConfirmed] = useState<Confirmed | null>(null);
+  const [busy, setBusy] = useState<null | "quote" | "sign" | "verify" | "auto">(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [done, setDone] = useState<Done | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const st = agentStatus(v.session);
 
   const valid = Boolean(c) && /^\d+(\.\d{1,6})?$/.test(amount) && Number(amount) >= 1;
+  const amountAtomic = valid ? BigInt(Math.round(Number(amount) * 1e6)) : 0n;
+  const enough = amountAtomic > 0n && amountAtomic <= balance;
+
   useEffect(() => {
     if (!c || !valid) return;
     const t = setTimeout(async () => {
       setLoading(true);
       const r = await fetch("/api/textile/preview", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ corridorId: c.id, amount }) });
-      const j = await r.json().catch(() => ({ error: "Preview failed" }));
-      setPv(r.ok ? j : { ...j, status: "no_quote", rate: null, tokenDecimals: c.tokenDecimals, at: new Date().toISOString() });
+      const j = await r.json().catch(() => ({ error: "Estimate unavailable" }));
+      setEst(r.ok ? j : { ...j, status: "no_quote", rate: null, at: new Date().toISOString() });
       setLoading(false);
     }, 450);
     return () => clearTimeout(t);
   }, [amount, c, valid]);
 
+  useEffect(() => {
+    if (!confirmed) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [confirmed]);
+
+  const e = valid ? est : null;
+  const secondsLeft = confirmed ? Math.max(0, Math.floor((Date.parse(confirmed.quote.expiresAt) - now) / 1000)) : 0;
   const floor = v.prefs.rateFloor ? Number(v.prefs.rateFloor) : null;
-  const pv = valid ? pvState : null;
-  const latest = data?.conversions[0];
+
+  async function getConfirmedRate() {
+    if (!c) return;
+    setBusy("quote");
+    setErr(null);
+    setDone(null);
+    const r = await fetch("/api/convert/prepare", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ corridorId: c.id, amount }) });
+    const j = await r.json().catch(() => ({}));
+    setBusy(null);
+    if (!r.ok) return setErr(j.error ?? "We can't get a confirmed exchange rate right now. Your funds are safe. Try again later.");
+    setNow(Date.now());
+    setConfirmed(j);
+  }
+
+  async function approve() {
+    if (!confirmed || !stored || !c) return;
+    if (secondsLeft < 5) return setErr("This exchange rate has expired. Get a new one to continue.");
+    setBusy("sign");
+    setErr(null);
+    try {
+      const b = await import("@/lib/altana/browser");
+      const res = await b.executeWithPasskey(stored, confirmed.calls, "0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e");
+      if (res.status === "FAILED" || !res.transactionHash) {
+        setDone({ status: "failed", error: res.status === "FAILED" ? "The network rejected the conversion. No money was exchanged." : "We couldn't get a transaction reference. Check Activity before trying again.", spent: confirmed.quote.takerPays, fee: confirmed.quote.feeAmount });
+        return;
+      }
+      setBusy("verify");
+      const r = await fetch("/api/convert/confirm", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ taskId: confirmed.taskId, txHash: res.transactionHash }) });
+      const j = await r.json().catch(() => ({ status: "pending" }));
+      setDone({ ...j, txHash: res.transactionHash, spent: confirmed.quote.takerPays, fee: confirmed.quote.feeAmount });
+      setConfirmed(null);
+      await Promise.all([refresh(), reload()]);
+    } catch (x) {
+      const m = x instanceof Error ? x.message : String(x);
+      setErr(/NotAllowedError|cancel/i.test(m) ? "You cancelled the approval. Nothing was converted." : "The conversion couldn't be sent. Nothing was converted. Please try again.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function convertWithAssistant() {
+    setBusy("auto");
+    setErr(null);
+    const r = await fetch("/api/agent/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ trigger: "manual" }) });
+    const j = await r.json().catch(() => ({}));
+    setBusy(null);
+    setErr(null);
+    setDone(null);
+    await Promise.all([refresh(), reload()]);
+    if (!r.ok || j.outcome !== "converted") setErr(j.reason ?? j.error ?? "The conversion didn't complete. Your funds are safe.");
+  }
+
+  const blockedReason = !c ? "Choose your preferred currency first." : !valid ? "Enter at least 1 USDT." : !enough ? "You don't have enough USDT available for this conversion." : null;
 
   return (
     <>
-      <PageHeader eyebrow="Convert" title={c ? `USD₮ → ${c.tokenSymbol}` : "Convert"}>
-        Prices come from Textile FX. The figure below is an indicative preview; the agent requests a firm, signed quote at the moment it converts and checks it against your rules.
-      </PageHeader>
+      <PageHeader eyebrow="Convert" title="Convert your USDT">Turn your USDT into the local stablecoin you prefer.</PageHeader>
 
       {!c ? (
-        <Notice tone="warn">Choose a preferred currency in <Link className="underline" href="/settings">settings</Link> first.</Notice>
+        <Notice tone="warn">Choose your preferred currency in <Link className="underline" href="/settings">settings</Link> first.</Notice>
       ) : (
-        <div className="grid gap-12 lg:grid-cols-[1.2fr_1fr]">
+        <div className="grid gap-10 lg:grid-cols-[1.2fr_1fr]">
           <div>
             <div className="grid gap-px overflow-hidden border rule bg-charcoal/10 sm:grid-cols-2">
               <div className="bg-ivory p-5">
                 <Label htmlFor="amt" className="text-xs uppercase tracking-[0.14em] text-ink-muted">You convert</Label>
                 <div className="mt-2 flex items-center gap-2">
-                  <Input id="amt" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.trim())} className="h-12 border-0 bg-transparent px-0 font-mono text-2xl focus:border-0" />
-                  <span className="font-mono text-sm text-ink-muted">USD₮</span>
+                  <Input id="amt" inputMode="decimal" value={amount} disabled={busy !== null || Boolean(confirmed)} onChange={(x) => setAmount(x.target.value.trim())} className="h-12 border-0 bg-transparent px-0 font-mono text-2xl focus:border-0" aria-describedby="avail" />
+                  <span className="font-mono text-sm text-ink-muted">USDT</span>
                 </div>
-                <p className="mt-1 text-xs text-ink-muted">Available: <span className="font-mono">{fmtUnits(v.balances.usdtAtomic, 6)}</span> USD₮</p>
+                <p id="avail" className="mt-1 text-xs text-ink-muted">
+                  Available: <span className="font-mono">{fmtUnits(v.balances.usdtAtomic, 6)}</span> USDT
+                  {balance >= 1_000_000n && !confirmed && <button className="ml-2 text-petrol underline underline-offset-2" onClick={() => setAmount(String(Number(balance) / 1e6))}>Use all</button>}
+                </p>
               </div>
               <div className="bg-white p-5">
-                <p className="text-xs uppercase tracking-[0.14em] text-ink-muted">You would get about</p>
+                <p className="text-xs uppercase tracking-[0.14em] text-ink-muted">{confirmed ? "You will receive" : "You would receive about"}</p>
                 <p className="num mt-2 h-12 font-mono text-2xl leading-[3rem] text-petrol">
-                  {loading ? "…" : pv?.status === "preview" && pv.buyAmount ? fmtUnits(pv.buyAmount, c.tokenDecimals) : "—"}
+                  {confirmed ? fmtUnits(confirmed.quote.buyAmount, c.tokenDecimals) : loading ? "…" : e?.status === "preview" && e.buyAmount ? fmtUnits(e.buyAmount, c.tokenDecimals) : "—"}
                   <span className="ml-2 text-sm text-ink-muted">{c.tokenSymbol}</span>
                 </p>
-                <p className="mt-1 text-xs text-ink-muted">{pv?.at ? `Textile preview · ${timeAgo(pv.at)}` : "Enter at least 1 USD₮"}</p>
+                <p className="mt-1 text-xs text-ink-muted">{confirmed ? `Confirmed rate · expires in ${secondsLeft}s` : e?.at ? `Estimate only · updated ${timeAgo(e.at)}` : "Enter an amount"}</p>
               </div>
             </div>
 
             <dl className="mt-6 divide-y rule border-y rule text-sm">
-              <div className="flex justify-between py-3"><dt className="text-ink-muted">Corridor</dt><dd>USD₮ → {c.tokenSymbol} · Celo · Textile reactor</dd></div>
-              <div className="flex justify-between py-3"><dt className="text-ink-muted">Indicative rate</dt><dd className="font-mono">{pv?.rate ? `${fmtRate(pv.rate)} ${c.tokenSymbol}/USD₮` : "—"}</dd></div>
-              <div className="flex justify-between py-3"><dt className="text-ink-muted">Textile fee (inside the amount)</dt><dd className="font-mono">{pv?.feeAmount ? `${fmtUnits(pv.feeAmount, 6, 4)} USD₮` : "—"}</dd></div>
-              <div className="flex justify-between py-3"><dt className="text-ink-muted">Your rate floor</dt><dd className="font-mono">{floor ? `${fmtRate(floor)}` : "none"}{pv?.rate && floor ? (pv.rate >= floor ? <Badge tone="live" className="ml-2">meets</Badge> : <Badge tone="warn" className="ml-2">below</Badge>) : null}</dd></div>
+              <Row k="Destination currency" v={`${c.tokenSymbol} (${c.currencyName})`} />
+              <Row k={confirmed ? "Confirmed exchange rate" : "Estimated exchange rate"} v={confirmed ? `${fmtRate(confirmed.quote.rate)} ${c.tokenSymbol} per USDT` : e?.rate ? `${fmtRate(e.rate)} ${c.tokenSymbol} per USDT` : "—"} />
+              <Row k="Exchange fee (included)" v={confirmed ? `${fmtUnits(confirmed.quote.feeAmount, 6, 4)} USDT` : e?.feeAmount ? `${fmtUnits(e.feeAmount, 6, 4)} USDT` : "—"} />
+              <Row k="Your minimum rate" v={floor ? <>{fmtRate(floor)} {(confirmed?.quote.rate ?? e?.rate) ? ((confirmed?.quote.rate ?? e!.rate!) >= floor ? <Badge tone="live" className="ml-2">met</Badge> : <Badge tone="warn" className="ml-2">not met</Badge>) : null}</> : "None set"} />
+              <Row k="Rate status" v={confirmed ? (secondsLeft > 0 ? <Badge tone="live">Confirmed · {secondsLeft}s left</Badge> : <Badge tone="warn">Expired</Badge>) : <Badge>Estimate</Badge>} />
             </dl>
-            {pv?.status === "no_quote" && (
-              <Notice tone="warn" className="mt-4" title="No price right now">
-                {pv.error ?? (pv.reason === "no_makers_online" ? "No Textile market makers are online for this currency." : "Makers did not return a usable price for this size.")}
-                {pv.availableSellAmount ? ` About ${fmtUnits(pv.availableSellAmount, 6)} USD₮ of depth is available.` : ""}
+            <p className="mt-2 text-xs text-ink-muted">Estimates can change. The amount you receive is fixed only when you get a confirmed rate. A small network fee is also paid in USDT.</p>
+
+            {e?.status === "no_quote" && !confirmed && (
+              <Notice tone="warn" className="mt-4" title="No exchange rate right now">
+                We can&apos;t get an exchange rate for this amount right now. Your funds are safe. Try again later.
+                {e.availableSellAmount ? ` About ${fmtUnits(e.availableSellAmount, 6)} USDT can be exchanged at the moment.` : ""}
               </Notice>
             )}
 
-            <div className="mt-6 flex flex-wrap items-center gap-3">
-              {st.key === "active" ? (
-                <Button
-                  size="lg"
-                  disabled={running}
-                  onClick={async () => {
-                    setRunning(true);
-                    setRunMsg(null);
-                    const r = await fetch("/api/agent/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ trigger: "manual" }) });
-                    const j = await r.json().catch(() => ({}));
-                    setRunMsg(j.reason ?? j.error ?? "Done");
-                    setRunning(false);
-                    await Promise.all([refresh(), reload()]);
-                  }}
-                >
-                  {running ? "Agent is converting…" : "Convert now with the agent"}
+            <div className="mt-6 space-y-3">
+              {v.services.manualConversion ? (
+                !confirmed ? (
+                  <Button size="lg" className="w-full sm:w-auto" disabled={Boolean(blockedReason) || busy !== null} onClick={getConfirmedRate}>
+                    {busy === "quote" ? "Getting a confirmed rate…" : "Get confirmed rate"}
+                  </Button>
+                ) : (
+                  <div className="flex flex-wrap gap-3">
+                    <Button size="lg" disabled={busy !== null || secondsLeft < 5} onClick={approve}>
+                      {busy === "sign" ? "Approve on your device…" : busy === "verify" ? "Confirming on Celo…" : `Approve and convert`}
+                    </Button>
+                    <Button size="lg" variant="outline" disabled={busy !== null} onClick={() => setConfirmed(null)}>Cancel</Button>
+                    {secondsLeft < 5 && <Button size="lg" variant="outline" onClick={getConfirmedRate}>Get a new rate</Button>}
+                  </div>
+                )
+              ) : st.key === "on" ? (
+                <Button size="lg" disabled={Boolean(blockedReason) || busy !== null} onClick={convertWithAssistant}>
+                  {busy === "auto" ? "Converting… this can take a minute" : "Convert now"}
                 </Button>
               ) : (
-                <Button asChild size="lg"><Link href="/agent">Activate the agent to convert</Link></Button>
+                <Notice tone="info" title="Conversion isn't available yet">
+                  Converting with your own approval isn&apos;t enabled on this site yet. You can <Link href="/automatic" className="underline">turn on automatic conversion</Link> to let monera convert within your limits.
+                </Notice>
               )}
-              <span className="text-xs text-ink-muted">The agent converts your balance within your limits ({v.prefs.minConvertAmount}–{v.prefs.maxConvertAmount} USD₮ per conversion).</span>
+              {blockedReason && valid !== false && <p className="text-sm text-ink-muted">{blockedReason}</p>}
+              {!v.services.manualConversion && st.key === "on" && <p className="text-xs text-ink-muted">monera converts your balance within your limits ({v.prefs.minConvertAmount} to {v.prefs.maxConvertAmount} USDT per conversion).</p>}
+              {confirmed && <p className="text-xs text-ink-muted">You&apos;ll confirm with Face ID, your fingerprint or your device PIN. Allowing the exchange to use your USDT and the conversion itself happen together.</p>}
             </div>
-            {runMsg && <p className="mt-3 text-sm text-charcoal">{runMsg}</p>}
+            {err && <Notice tone="danger" className="mt-4">{err}</Notice>}
+            {done && <Result d={done} symbol={c.tokenSymbol} decimals={c.tokenDecimals} />}
           </div>
 
           <div>
-            <SectionTitle>Latest firm quote</SectionTitle>
-            {latest ? (
-              <dl className="divide-y rule border-y rule text-sm">
-                <div className="flex justify-between py-2.5"><dt className="text-ink-muted">Status</dt><dd><Badge tone={TONE[latest.status]}>{latest.status}</Badge></dd></div>
-                <div className="flex justify-between py-2.5"><dt className="text-ink-muted">RFQ</dt><dd className="font-mono text-xs">{latest.rfqId ?? "—"}</dd></div>
-                <div className="flex justify-between py-2.5"><dt className="text-ink-muted">Pays</dt><dd className="font-mono">{latest.quote ? `${fmtUnits(latest.quote.takerPays, 6)} USD₮` : "—"}</dd></div>
-                <div className="flex justify-between py-2.5"><dt className="text-ink-muted">Receives</dt><dd className="font-mono">{latest.quote ? `${fmtUnits(latest.receivedAtomic ?? latest.quote.buyAmount, c.tokenDecimals)} ${c.tokenSymbol}` : "—"}</dd></div>
-                <div className="flex justify-between py-2.5"><dt className="text-ink-muted">Rate</dt><dd className="font-mono">{latest.quote ? fmtRate(latest.quote.rate) : "—"}</dd></div>
-                <div className="flex justify-between py-2.5"><dt className="text-ink-muted">Quote expiry</dt><dd className="text-xs">{latest.quote ? new Date(latest.quote.expiresAt).toLocaleTimeString() : "—"}</dd></div>
-                <div className="flex justify-between py-2.5"><dt className="text-ink-muted">Swap tx</dt><dd><TxLink hash={latest.swapTx} /></dd></div>
-                {latest.error && <div className="py-2.5 text-xs text-ink-muted">{latest.error}</div>}
-              </dl>
-            ) : (
-              <p className="border-y rule py-6 text-sm text-ink-muted">No conversions yet.</p>
-            )}
+            <SectionTitle>Latest conversion</SectionTitle>
+            <LatestConversion data={data} decimals={c.tokenDecimals} symbol={c.tokenSymbol} />
           </div>
         </div>
       )}
 
-      <section className="mt-14">
+      <section className="mt-12">
         <SectionTitle>Conversion history</SectionTitle>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] text-sm">
-            <thead>
-              <tr className="border-b rule text-left text-xs uppercase tracking-[0.12em] text-ink-muted">
-                <th className="py-2.5 font-medium">When</th><th className="py-2.5 font-medium">From</th><th className="py-2.5 font-medium">To</th><th className="py-2.5 font-medium">Rate</th><th className="py-2.5 font-medium">Status</th><th className="py-2.5 text-right font-medium">Transaction</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(data?.conversions ?? []).map((t) => (
-                <tr key={t.id} className="border-b rule">
-                  <td className="py-3 text-ink-muted">{timeAgo(t.createdAt)}</td>
-                  <td className="py-3 font-mono num">{fmtUnits(t.quote?.takerPays ?? t.sellAtomic, 6)} USD₮</td>
-                  <td className="py-3 font-mono num">{t.quote && c ? `${fmtUnits(t.receivedAtomic ?? t.quote.buyAmount, c.tokenDecimals)} ${c.tokenSymbol}` : "—"}</td>
-                  <td className="py-3 font-mono num">{t.quote ? fmtRate(t.quote.rate) : "—"}</td>
-                  <td className="py-3"><Badge tone={TONE[t.status]}>{t.status}</Badge></td>
-                  <td className="py-3 text-right"><TxLink hash={t.swapTx} /></td>
-                </tr>
-              ))}
-              {!data?.conversions.length && <tr><td colSpan={6} className="py-6 text-center text-ink-muted">Nothing converted yet.</td></tr>}
-            </tbody>
-          </table>
-        </div>
+        {!data ? (
+          <p className="py-6 text-sm text-ink-muted" role="status">Loading…</p>
+        ) : data.conversions.filter((t) => t.status !== "quoted").length === 0 ? (
+          <p className="border-y rule py-8 text-center text-sm text-ink-muted">Your completed conversions will appear here.</p>
+        ) : (
+          <ul className="divide-y rule border-y rule text-sm">
+            {data.conversions.filter((t) => t.status !== "quoted").map((t) => (
+              <li key={t.id} className="grid gap-1 py-3 sm:grid-cols-[1fr_auto] sm:items-center">
+                <span>
+                  <span className="num font-mono">{fmtUnits(t.quote?.takerPays ?? t.sellAtomic, 6)} USDT</span>
+                  {c && t.status === "settled" && <span className="num font-mono"> → {fmtUnits(t.receivedAtomic ?? "0", c.tokenDecimals)} {c.tokenSymbol}</span>}
+                  <span className="ml-2 text-xs text-ink-muted">{timeAgo(t.createdAt)}</span>
+                </span>
+                <span className="flex items-center gap-3">
+                  <Badge tone={CONVERSION_LABEL[t.status].tone}>{CONVERSION_LABEL[t.status].label}</Badge>
+                  <TxLink hash={t.swapTx} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
     </>
+  );
+}
+
+function Result({ d, symbol, decimals }: { d: Done; symbol: string; decimals: number }) {
+  if (d.status === "settled")
+    return (
+      <div className="mt-6 border-2 border-ok/60 bg-white p-5">
+        <p className="flex items-center gap-2 font-semibold text-ok"><CheckCircle2 className="size-4" /> Conversion completed</p>
+        <dl className="mt-3 divide-y rule text-sm">
+          <Row k="You spent" v={`${fmtUnits(d.spent, 6)} USDT`} />
+          <Row k="You received" v={`${fmtUnits(d.receivedAtomic ?? "0", decimals)} ${symbol}`} />
+          <Row k="Actual rate" v={`${fmtRate(Number(d.receivedAtomic ?? 0) / 10 ** decimals / (Number(d.spent) / 1e6))} ${symbol} per USDT`} />
+          <Row k="Exchange fee" v={`${fmtUnits(d.fee, 6, 4)} USDT (included)`} />
+          <Row k="Status" v="Confirmed on Celo" />
+          <Row k="Transaction" v={<TxLink hash={d.txHash} label="View on Celoscan" />} />
+        </dl>
+      </div>
+    );
+  if (d.status === "pending")
+    return <Notice tone="info" className="mt-6" title="Waiting for confirmation">Your conversion was sent and is waiting for the network to confirm it. Check Activity in a minute. Don&apos;t convert the same money again until it shows up. <TxLink hash={d.txHash} /></Notice>;
+  return <Notice tone="danger" className="mt-6" title="Conversion failed">{d.error ?? "No money was exchanged."} {d.txHash && <TxLink hash={d.txHash} />}</Notice>;
+}
+
+function LatestConversion({ data, decimals, symbol }: { data: ReturnType<typeof useActivity>["data"]; decimals: number; symbol: string }) {
+  const t = data?.conversions.find((x) => x.status !== "quoted");
+  if (!data) return <p className="py-6 text-sm text-ink-muted" role="status">Loading…</p>;
+  if (!t) return <p className="border-y rule py-6 text-sm text-ink-muted">Your completed conversions will appear here.</p>;
+  return (
+    <dl className="divide-y rule border-y rule text-sm">
+      <Row k="Status" v={<Badge tone={CONVERSION_LABEL[t.status].tone}>{CONVERSION_LABEL[t.status].label}</Badge>} />
+      <Row k="Spent" v={`${fmtUnits(t.quote?.takerPays ?? t.sellAtomic, 6)} USDT`} />
+      <Row k={t.status === "settled" ? "Received" : "Expected"} v={t.quote ? `${fmtUnits(t.receivedAtomic ?? t.quote.buyAmount, decimals)} ${symbol}` : "—"} />
+      <Row k="Rate" v={t.quote ? fmtRate(t.quote.rate) : "—"} />
+      <Row k="Fee" v={t.quote ? `${fmtUnits(t.quote.feeAmount, 6, 4)} USDT` : "—"} />
+      <Row k="Transaction" v={<TxLink hash={t.swapTx} />} />
+      {t.error && t.status !== "settled" && <div className="py-2.5 text-xs text-ink-muted">{t.error}</div>}
+    </dl>
+  );
+}
+
+function Row({ k, v }: { k: string; v: React.ReactNode }) {
+  return (
+    <div className="flex justify-between gap-4 py-2.5">
+      <dt className="text-ink-muted">{k}</dt>
+      <dd className="text-right text-charcoal">{v}</dd>
+    </div>
   );
 }

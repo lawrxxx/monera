@@ -36,7 +36,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     if (!res.ok) {
-      setError("Could not load your wallet right now.");
+      setError("We couldn't load your wallet right now. Please refresh the page.");
       return;
     }
     setView((await res.json()) as WalletView);
@@ -63,7 +63,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       await fn();
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setError(/NotAllowedError|cancel|abort/i.test(msg) ? "The passkey prompt was dismissed." : msg);
+      setError(/NotAllowedError|cancel|abort/i.test(msg) ? "Confirmation was cancelled. Nothing was changed." : msg);
     } finally {
       setBusy(false);
     }
@@ -95,7 +95,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         }),
       signIn: () =>
         run(async () => {
-          if (!stored) throw new Error("No wallet on this device. Connect with your passkey.");
+          if (!stored) throw new Error("No wallet on this device. Open an existing wallet instead.");
           const b = await import("@/lib/altana/browser");
           await b.signIn(stored);
           await refresh();

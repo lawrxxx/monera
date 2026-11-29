@@ -1,3 +1,4 @@
+import { rateLimit } from "@/lib/security/ratelimit";
 import { z } from "zod";
 import { requireWallet } from "@/lib/security/auth";
 import { audit, preferences } from "@/lib/store/repo";
@@ -23,6 +24,8 @@ export async function GET() {
 }
 
 export async function PUT(req: Request) {
+  const limited = await rateLimit(req, "settings", 20, 60);
+  if (limited) return limited;
   const a = await requireWallet();
   if ("response" in a) return a.response;
   const p = await parseJson(req, body);

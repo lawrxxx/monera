@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { fmtRate } from "@/lib/utils";
 
 const statusTone = { live: "live", thin: "warn", no_makers: "neutral", unknown: "neutral", unavailable: "danger" } as const;
-const statusLabel = { live: "Live", thin: "Thin liquidity", no_makers: "No makers online", unknown: "Unchecked", unavailable: "Unavailable" } as const;
+const statusLabel = { live: "Available", thin: "Limited", no_makers: "Not available now", unknown: "Checking", unavailable: "Unavailable" } as const;
 
 export function useCorridors() {
   const [data, setData] = useState<{ corridors: Corridor[]; availability: CorridorAvailability[] } | null>(null);
@@ -32,7 +32,7 @@ export function LiveCorridorTable({ dark = false }: { dark?: boolean }) {
               <th className="py-3 pr-4 font-medium">Country</th>
               <th className="py-3 pr-4 font-medium">Currency</th>
               <th className="py-3 pr-4 font-medium">Token</th>
-              <th className="py-3 pr-4 text-right font-medium">Indicative per 1 USD₮</th>
+              <th className="py-3 pr-4 text-right font-medium">Estimated per 1 USDT</th>
               <th className="py-3 text-right font-medium">Status</th>
             </tr>
           </thead>
@@ -67,10 +67,10 @@ export function LiveCorridorTable({ dark = false }: { dark?: boolean }) {
       </div>
       <p className={`mt-3 text-xs ${dark ? "text-ivory/50" : "text-ink-muted"}`}>
         {error
-          ? "Live check unavailable right now. Corridors are listed from Textile's published address book."
+          ? "We can't check rates right now. Please try again later."
           : at
-            ? `Indicative prices from Textile FX previews for 10 USD₮, checked ${new Date(at).toLocaleTimeString()}. Firm prices come from a quote at conversion time.`
-            : "Checking live liquidity with Textile…"}
+            ? `Estimated rates for 10 USDT, checked ${new Date(at).toLocaleTimeString()}. The exact rate is confirmed when you convert.`
+            : "Checking current rates…"}
       </p>
     </div>
   );

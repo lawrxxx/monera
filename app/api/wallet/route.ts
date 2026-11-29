@@ -3,6 +3,8 @@ import { walletState } from "@/lib/agent/state";
 import { wallets } from "@/lib/store/repo";
 import { storageInfo } from "@/lib/store/kv";
 import { json, serverError } from "@/lib/validation/http";
+import { merchantConfigured } from "@/lib/x402/merchant";
+import { manualAvailable } from "@/lib/conversion/manual";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +13,7 @@ export async function GET() {
   if ("response" in a) return a.response;
   try {
     const [record, state] = await Promise.all([wallets.get(a.wallet), walletState(a.wallet)]);
-    return json({ record, ...state, storage: storageInfo() });
+    return json({ record, ...state, storage: storageInfo(), services: { verification: merchantConfigured().ok, textilePartnerKey: Boolean(process.env.TEXTILE_API_KEY), manualConversion: manualAvailable().ok } });
   } catch (e) {
     return serverError(e, "Could not load the wallet.");
   }

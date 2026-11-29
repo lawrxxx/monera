@@ -26,7 +26,7 @@ export function CurrencyPicker({ current, prefs, onSaved }: { current: string; p
   };
   return (
     <div>
-      {error && <Notice tone="warn">Could not reach Textile for a live check. You can still choose; the agent will only convert when liquidity is live.</Notice>}
+      {error && <Notice tone="warn">We couldn&apos;t check exchange availability right now. You can still choose; monera only converts when an exchange rate is available.</Notice>}
       <ul role="radiogroup" aria-label="Preferred currency" className="divide-y rule border-y rule">
         {(data?.corridors ?? []).map((c) => {
           const a = data?.availability.find((x) => x.corridorId === c.id);
@@ -42,13 +42,13 @@ export function CurrencyPicker({ current, prefs, onSaved }: { current: string; p
                 </span>
                 <span className="flex items-center gap-3">
                   {a?.indicativeRate ? <span className="num hidden font-mono text-xs text-ink-muted sm:inline">≈ {fmtRate(a.indicativeRate)}</span> : null}
-                  <Badge tone={usable(c.id) ? "live" : "neutral"}>{usable(c.id) ? "Live" : a ? "No liquidity now" : "…"}</Badge>
+                  <Badge tone={usable(c.id) ? "live" : "neutral"}>{usable(c.id) ? "Available" : a ? "Not available now" : "…"}</Badge>
                 </span>
               </button>
             </li>
           );
         })}
-        {!data && !error && <li className="py-6 text-sm text-ink-muted">Loading verified corridors…</li>}
+        {!data && !error && <li className="py-6 text-sm text-ink-muted">Loading currencies…</li>}
       </ul>
       <div className="mt-6 flex items-center gap-3">
         <Button

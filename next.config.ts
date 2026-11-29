@@ -5,6 +5,7 @@ const securityHeaders = [
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "X-Frame-Options", value: "DENY" },
   { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+  { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
 ];
 
 const config: NextConfig = {
@@ -12,6 +13,9 @@ const config: NextConfig = {
   serverExternalPackages: ["@altananetwork/sdk", "@altananetwork/x402-server"],
   async headers() {
     return [{ source: "/(.*)", headers: securityHeaders }];
+  },
+  async redirects() {
+    return [{ source: "/agent", destination: "/automatic", permanent: true }];
   },
 };
 

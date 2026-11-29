@@ -5,8 +5,8 @@ import { CELO_CHAIN_ID, TEXTILE_CELO, USDT_CELO, USDT_DECIMALS } from "@/lib/con
 import { appUrl } from "@/lib/config/app";
 import { getCorridor } from "@/lib/corridors/registry";
 import { checkCorridor } from "@/lib/corridors/live";
-import { erc20Allowance, erc20Balance, incomingTransfers, publicClient } from "@/lib/blockchain/client";
-import { cancelRfq, requestFirmQuote, submitRfq, takerControlTypedData, TextileError } from "@/lib/textile/client";
+import { erc20Allowance, erc20Balance, incomingTransfers, LOG_CHUNK, publicClient, receiptStatus } from "@/lib/blockchain/client";
+import { cancelRfq, requestFirmQuote, rfqStatus, submitRfq, takerControlTypedData, TextileError } from "@/lib/textile/client";
 import { effectiveRate, toAtomic } from "@/lib/textile/rate";
 import { activity, audit, cursors, newId, preferences, sessions, tasks, transactions, withWalletLock } from "@/lib/store/repo";
 import { evaluateQuote, onNoQuote, planConversion, DEFAULT_MAX_ATTEMPTS, type Decision, type Prefs } from "./decide";
@@ -35,24 +35,56 @@ async function logDecision(wallet: Address, d: Decision, title: string) {
   await activity.log({ wallet, kind: "decision", title, detail: d.reason, simulated: false, data: { action: d.action, code: d.code } });
 }
 
-/** Record incoming USD₮ transfers since the stored cursor. Receiving never depends on the agent. */
-export async function scanIncoming(wallet: Address): Promise<number> {
+const BLOCKS_PER_DAY = 86_400n; // Celo: ~1 s blocks
+const FORWARD_CAP = 30n * LOG_CHUNK; // at most ~41 h scanned forward per run
+const BACKFILL_PER_RUN = 10n * LOG_CHUNK;
+const HISTORY_DAYS = 7n;
+
+/**
+ * Rebuild incoming payments from Celo itself, so history survives even if
+ * the database is reset: scan forward from the last checkpoint, and backfill
+ * up to 7 days a little at a time. Covers incoming USDT and incoming local
+ * stablecoin (which includes conversion proceeds). Receiving never depends on
+ * automatic conversion. A chunk that fails stops the scan without moving the
+ * checkpoint past unread blocks.
+ */
+export async function scanIncoming(wallet: Address, localToken?: { address: Address; symbol: string; decimals: number }): Promise<number> {
   const latest = await publicClient().getBlockNumber();
-  const stored = await cursors.get(wallet);
-  const WINDOW = 9_000n;
-  let from = stored ? BigInt(stored) + 1n : latest - WINDOW;
-  if (latest - from > WINDOW) from = latest - WINDOW;
-  if (from > latest) return 0;
-  const logs = await incomingTransfers(USDT_CELO, wallet, from, latest);
+  const tokens = [{ address: USDT_CELO, symbol: "USDT", decimals: USDT_DECIMALS, kind: "incoming" as const }, ...(localToken ? [{ ...localToken, kind: "incoming_local" as const }] : [])];
   let n = 0;
-  for (const l of logs) {
-    if (!(await transactions.seen(wallet, `${l.hash}:${l.logIndex}`))) continue;
-    n++;
-    await transactions.put({ id: newId("tx"), wallet, kind: "incoming", status: "confirmed", hash: l.hash, token: USDT_CELO, amountAtomic: l.value.toString(), counterparty: l.from, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
-    await activity.log({ wallet, kind: "funds_received", title: `Received ${(Number(l.value) / 1e6).toFixed(2)} USD₮`, detail: `From ${l.from} on Celo.`, txHash: l.hash, simulated: false });
+  for (const t of tokens) {
+    const fwd = await cursors.get(wallet, t.address, "fwd");
+    let from = fwd ? BigInt(fwd) + 1n : latest - 4n * LOG_CHUNK;
+    if (latest - from > FORWARD_CAP) from = latest - FORWARD_CAP;
+    const ranges: [bigint, bigint][] = [];
+    if (from <= latest) ranges.push([from, latest]);
+    const backStr = await cursors.get(wallet, t.address, "back");
+    const back = backStr ? BigInt(backStr) : from;
+    const floor = latest - HISTORY_DAYS * BLOCKS_PER_DAY;
+    if (back > floor) ranges.push([back - BACKFILL_PER_RUN > floor ? back - BACKFILL_PER_RUN : floor, back - 1n]);
+    for (const [a, b] of ranges) {
+      const logs = await incomingTransfers(t.address, wallet, a, b);
+      for (const l of logs) {
+        if (!(await transactions.seen(wallet, `${l.hash}:${l.logIndex}`))) continue;
+        n++;
+        const amount = (Number(l.value) / 10 ** t.decimals).toLocaleString("en-US", { maximumFractionDigits: 2 });
+        const fromConversion = t.kind === "incoming_local" && isTextileSettlement(l.from);
+        await transactions.put({ id: newId("tx"), wallet, kind: t.kind, status: "confirmed", hash: l.hash, token: t.address, amountAtomic: l.value.toString(), counterparty: l.from, note: fromConversion ? "conversion proceeds" : undefined, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
+        if (!fromConversion) {
+          await activity.log({ wallet, kind: "funds_received", title: `Payment received: ${amount} ${t.symbol}`, detail: `Confirmed on the Celo network. Sent from ${l.from}.`, txHash: l.hash, simulated: false });
+        }
+      }
+      if (b === latest) await cursors.set(wallet, t.address, "fwd", latest);
+      else await cursors.set(wallet, t.address, "back", a);
+    }
+    if (!fwd && !backStr) await cursors.set(wallet, t.address, "back", from);
   }
-  await cursors.set(wallet, latest);
   return n;
+}
+
+function isTextileSettlement(a: Address): boolean {
+  const x = a.toLowerCase();
+  return x === TEXTILE_CELO.limitOrderReactor.toLowerCase() || x === TEXTILE_CELO.vaultOrderExecutor.toLowerCase();
 }
 
 /** Bring the stored session status in line with the chain. The chain wins. */
@@ -63,7 +95,7 @@ export async function reconcileSession(r: AgentSessionRecord): Promise<{ record:
   let next = { ...r, lastVerifiedAt: nowIso() };
   if (!s.present) {
     next = { ...next, status: "revoked", revokedAt: next.revokedAt ?? nowIso() };
-    await activity.log({ wallet: r.wallet, kind: "session_revoked", title: "Agent permission no longer on-chain", detail: "The wallet's account no longer holds the agent key. The agent stopped.", simulated: false });
+    await activity.log({ wallet: r.wallet, kind: "session_revoked", title: "Automatic conversion stopped", detail: "Your wallet no longer gives monera access, so it can't convert for you. Your wallet still receives payments.", simulated: false });
   } else if (Math.floor(Date.now() / 1000) >= r.expiry) {
     next = { ...next, status: "expired" };
   }
@@ -96,21 +128,78 @@ async function receivedFromReceipt(hash: Hex, token: Address, to: Address): Prom
 }
 
 export interface RunResult {
-  outcome: "locked" | "stopped" | "skipped" | "waiting" | "converted" | "failed" | "rejected";
+  outcome: "locked" | "stopped" | "skipped" | "waiting" | "converted" | "failed" | "rejected" | "pending";
   reason: string;
   taskId?: string;
 }
 
 export async function runAgent(wallet: Address, trigger: "auto" | "manual"): Promise<RunResult> {
   const res = await withWalletLock(wallet, 240, () => runLocked(wallet, trigger));
-  return res === "locked" ? { outcome: "locked", reason: "Another agent run is already in progress for this wallet." } : res;
+  return res === "locked" ? { outcome: "locked", reason: "monera is already working on a conversion for this wallet. Please wait a moment." } : res;
+}
+
+const fmt = (atomic: string | bigint, decimals: number) => (Number(atomic) / 10 ** decimals).toLocaleString("en-US", { maximumFractionDigits: 2 });
+
+function txStatusOf(s: "PENDING" | "CONFIRMED" | "FAILED") {
+  return s === "CONFIRMED" ? ("confirmed" as const) : s === "FAILED" ? ("failed" as const) : ("pending" as const);
+}
+
+/**
+ * Before starting anything new, settle what we don't know yet. A conversion
+ * whose transaction was sent but not confirmed is checked on Celo (and with
+ * Textile). monera never sends a second conversion while the first one's
+ * outcome is unknown, so a slow network can't cause a double conversion.
+ */
+async function reconcilePending(wallet: Address): Promise<RunResult | null> {
+  const recent = await tasks.list(wallet, 15);
+  for (const t of recent.filter((x) => x.status === "pending_confirmation" || x.status === "approving" || x.status === "swapping")) {
+    const corridor = getCorridor(t.corridorId);
+    if (t.swapTx) {
+      const st = await receiptStatus(t.swapTx);
+      if (st === "confirmed" && corridor) {
+        const received = await receivedFromReceipt(t.swapTx, t.buyToken, wallet);
+        await tasks.put({ ...t, status: "settled", receivedAtomic: received?.toString(), error: undefined });
+        await activity.log({ wallet, kind: "conversion_executed", title: `Conversion completed: ${fmt(t.quote?.takerPays ?? t.sellAtomic, USDT_DECIMALS)} USDT to ${received !== null ? fmt(received, corridor.tokenDecimals) : "?"} ${corridor.tokenSymbol}`, detail: "Confirmed on the Celo network after a delay.", txHash: t.swapTx, simulated: false });
+        continue;
+      }
+      if (st === "failed") {
+        await tasks.put({ ...t, status: "failed", error: "The conversion transaction was rejected by the network. No money was exchanged." });
+        await activity.log({ wallet, kind: "conversion_failed", title: "Conversion failed", detail: "The network rejected the transaction. No money was exchanged.", txHash: t.swapTx, simulated: false });
+        continue;
+      }
+      return { outcome: "pending", reason: "A previous conversion is still being confirmed. monera won't start another one until it knows the result.", taskId: t.id };
+    }
+    // No hash yet: ask Textile whether the order filled.
+    if (t.rfqId) {
+      const status = await rfqStatus(t.rfqId, t.claimToken).catch(() => null);
+      if (status?.status === "filled" && status.txHash) {
+        await tasks.put({ ...t, swapTx: status.txHash as Hex, status: "pending_confirmation" });
+        return reconcilePending(wallet);
+      }
+      if (status && ["expired", "failed", "no_quote"].includes(status.status)) {
+        await tasks.put({ ...t, status: "failed", error: "The exchange rate expired before the conversion completed. No money was exchanged." });
+        continue;
+      }
+      if (t.quote && Date.now() > Date.parse(t.quote.orderDeadline) + 5 * 60_000 && status?.status !== "submitted") {
+        await tasks.put({ ...t, status: "failed", error: "The conversion did not go through before its deadline. No money was exchanged." });
+        continue;
+      }
+      return { outcome: "pending", reason: "A previous conversion is still being confirmed. monera won't start another one until it knows the result.", taskId: t.id };
+    }
+    await tasks.put({ ...t, status: "failed", error: "Interrupted before anything was sent." });
+  }
+  return null;
 }
 
 async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<RunResult> {
-  await scanIncoming(wallet).catch(() => 0);
   const prefs = await preferences.get(wallet);
   const pv = prefsView(prefs);
   const corridor = getCorridor(prefs.corridorId);
+  await scanIncoming(wallet, corridor ? { address: corridor.tokenAddress, symbol: corridor.tokenSymbol, decimals: corridor.tokenDecimals } : undefined).catch((e) => console.error("[monera] history scan", e instanceof Error ? e.message : e));
+
+  const pending = await reconcilePending(wallet);
+  if (pending) return pending;
+
   const current = await sessions.current(wallet);
   const { record, onChainPresent } = current ? await reconcileSession(current) : { record: null, onChainPresent: null };
 
@@ -119,7 +208,7 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
     record ? remainingAuthority(record) : Promise.resolve({ limit: 0n, spent: 0n, remaining: 0n, readable: false }),
     corridor ? checkCorridor(corridor) : Promise.resolve(null),
   ]);
-  if (balance === null) return { outcome: "skipped", reason: "Could not read the wallet balance from Celo." };
+  if (balance === null) return { outcome: "skipped", reason: "We couldn't read your balance from the Celo network just now. Please try again." };
 
   const plan = planConversion({
     nowS: Math.floor(Date.now() / 1000),
@@ -132,38 +221,36 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
     trigger,
   });
   if (plan.action !== "convert") {
-    if (trigger === "manual" || plan.action === "stop") await logDecision(wallet, plan, "Agent decided not to convert");
+    if (trigger === "manual" || plan.action === "stop") await logDecision(wallet, plan, "No conversion right now");
     return { outcome: plan.action === "stop" ? "stopped" : plan.action === "wait" ? "waiting" : "skipped", reason: plan.reason };
   }
-  if (!record || !corridor) return { outcome: "stopped", reason: "No session or corridor." };
-  await logDecision(wallet, plan, "Agent decided to convert");
+  if (!record || !corridor) return { outcome: "stopped", reason: "Automatic conversion is not set up." };
+  await logDecision(wallet, plan, "Starting a conversion");
 
   const task: ConversionTask = { id: newId("cv"), wallet, corridorId: corridor.id, sellToken: USDT_CELO, buyToken: corridor.tokenAddress, sellAtomic: plan.amountAtomic!.toString(), status: "evaluating", attempts: 0, simulated: false, createdAt: nowIso(), updatedAt: nowIso() };
   await tasks.put(task);
 
-  // Paid pre-trade verification over x402 (when the service is configured).
+  // Paid verification over x402, when the service is configured on this deployment.
   let r = record;
   if (merchantConfigured().ok) {
     const out = await payForService(r, `${appUrl()}${SERVICE_PATH}`, { kind: "pre_trade", wallet, sellToken: USDT_CELO, buyToken: corridor.tokenAddress, reactor: TEXTILE_CELO.limitOrderReactor });
     r = (await sessions.get(r.id)) ?? r;
     if (out.ok) {
       const verdict = (out.body as { verdict?: string })?.verdict;
-      await activity.log({ wallet, kind: "x402_payment", title: `Paid ${(Number(out.amountAtomic) / 1e6).toFixed(2)} USD₮ for pre-trade verification`, detail: `Verdict: ${verdict ?? "unknown"}. Settlement ${out.settlement}.`, txHash: out.settlementTx, simulated: false });
+      await activity.log({ wallet, kind: "x402_payment", title: `Safety check paid: ${(Number(out.amountAtomic) / 1e6).toFixed(2)} USDT`, detail: verdict === "pass" ? "The exchange contracts and tokens were checked and look correct." : "The safety check found a problem.", txHash: out.settlementTx, simulated: false });
       if (verdict !== "pass") {
-        await tasks.put({ ...task, status: "rejected", error: "pre-trade verification failed" });
-        return { outcome: "rejected", reason: "Paid verification did not pass. The agent stopped.", taskId: task.id };
+        await tasks.put({ ...task, status: "rejected", error: "The safety check did not pass." });
+        return { outcome: "rejected", reason: "The safety check found a problem, so monera did not convert. Your funds are safe.", taskId: task.id };
       }
     } else {
-      await activity.log({ wallet, kind: "x402_refused", title: out.refused ? "x402 payment refused" : "x402 payment failed", detail: `${out.reason} Conversion continues with monera's built-in checks.`, simulated: false });
+      await activity.log({ wallet, kind: "x402_refused", title: out.refused ? "Safety check not purchased" : "Safety check payment failed", detail: `${out.reason} monera still runs its own checks before converting.`, simulated: false });
     }
-  } else {
-    await activity.log({ wallet, kind: "decision", title: "Paid verification skipped", detail: "The x402 verification service is not configured on this deployment (MERCHANT_SETTLER_KEY / MERCHANT_PAY_TO). Built-in transaction checks still apply.", simulated: false });
   }
 
   let amount = plan.amountAtomic!;
   for (let attempt = 1; attempt <= DEFAULT_MAX_ATTEMPTS; attempt++) {
     task.attempts = attempt;
-    await activity.log({ wallet, kind: "quote_requested", title: `Requested a firm Textile quote (attempt ${attempt})`, detail: `Sell ${(Number(amount) / 1e6).toFixed(2)} USD₮ for ${corridor.tokenSymbol}.`, simulated: false });
+    await activity.log({ wallet, kind: "quote_requested", title: "Asking for a confirmed exchange rate", detail: `${fmt(amount, USDT_DECIMALS)} USDT to ${corridor.tokenSymbol}${attempt > 1 ? ` (try ${attempt})` : ""}.`, simulated: false });
     let q;
     try {
       q = await requestFirmQuote({ chainId: CELO_CHAIN_ID, sellToken: USDT_CELO, buyToken: corridor.tokenAddress, sellAmount: amount, taker: wallet }, async () => {
@@ -177,16 +264,17 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
         await sleep(Math.min(e.retryAfterMs ?? 3000, 10_000));
         continue;
       }
+      const friendly = e instanceof TextileError && e.reason === "insufficient_funds" ? "You don't have enough USDT available for this conversion." : "We can't get a confirmed exchange rate right now. Your funds are safe. monera will try again later.";
       await tasks.put({ ...task, status: "failed", error: msg });
-      await activity.log({ wallet, kind: "conversion_failed", title: "Textile request failed", detail: msg, simulated: false });
-      return { outcome: "failed", reason: msg, taskId: task.id };
+      await activity.log({ wallet, kind: "conversion_failed", title: "Couldn't get an exchange rate", detail: friendly, simulated: false });
+      return { outcome: "failed", reason: friendly, taskId: task.id };
     }
 
     if (q.status === "no_quote" || !q.quote || !q.transactions) {
       const d = onNoQuote({ reason: q.reason ?? "no_valid_quote", availableSellAtomic: q.availableSellAmount ? BigInt(q.availableSellAmount) : null, retryAfterMs: q.retryAfterMs ?? null, requestedAtomic: amount, attempts: attempt }, pv);
-      await activity.log({ wallet, kind: "no_quote", title: "Textile returned no quote", detail: `${q.reason ?? "no_quote"}. ${d.reason}`, simulated: false });
+      await activity.log({ wallet, kind: "no_quote", title: "No exchange rate available", detail: d.reason, simulated: false });
       if (d.action === "convert_partial" && d.amountAtomic) {
-        await activity.log({ wallet, kind: "order_split", title: "Order resized to available liquidity", detail: d.reason, simulated: false });
+        await activity.log({ wallet, kind: "order_split", title: "Converting part of your balance", detail: d.reason, simulated: false });
         amount = d.amountAtomic;
         continue;
       }
@@ -209,7 +297,7 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
     const ev = evaluateQuote({ takerPaysAtomic: BigInt(quote.takerPays), requestedAtomic: amount, rate, expiresAtMs: Date.parse(quote.expiresAt), takerMatches: quote.taker.toLowerCase() === wallet.toLowerCase(), sellTokenMatches: true, buyTokenMatches: true }, pv, Date.now());
     if (ev.action !== "convert") {
       await cancelRfq(q.rfqId, q.claimToken).catch(() => undefined);
-      await activity.log({ wallet, kind: "quote_rejected", title: `Quote rejected at ${rate.toFixed(2)} ${corridor.tokenSymbol}/USD₮`, detail: ev.reason, simulated: false });
+      await activity.log({ wallet, kind: "quote_rejected", title: ev.code === "quote_below_floor" ? "Waiting for a better rate" : "Exchange rate not used", detail: ev.reason, simulated: false });
       if (ev.action === "retry_later" && attempt < DEFAULT_MAX_ATTEMPTS) continue;
       await tasks.put({ ...task, status: ev.action === "wait" ? "waiting" : "rejected", error: ev.reason });
       return { outcome: ev.action === "wait" ? "waiting" : "rejected", reason: ev.reason, taskId: task.id };
@@ -221,32 +309,32 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
       const why = !swapCheck.ok ? swapCheck.reason : approvalCheck.reason;
       await cancelRfq(q.rfqId, q.claimToken).catch(() => undefined);
       await tasks.put({ ...task, status: "rejected", error: why });
-      await activity.log({ wallet, kind: "quote_rejected", title: "Quote rejected by transaction checks", detail: why, simulated: false });
-      return { outcome: "rejected", reason: why, taskId: task.id };
+      await activity.log({ wallet, kind: "quote_rejected", title: "Conversion blocked by a safety check", detail: `monera checks every transaction before signing. This one didn't pass (${why}), so nothing was sent. Your funds are safe.`, simulated: false });
+      return { outcome: "rejected", reason: "A safety check blocked this conversion. Nothing was sent and your funds are safe.", taskId: task.id };
     }
-    await activity.log({ wallet, kind: "quote_accepted", title: `Accepted ${rate.toFixed(2)} ${corridor.tokenSymbol} per USD₮`, detail: `${ev.reason} Textile fee ${(Number(quote.feeAmount) / 1e6).toFixed(4)} USD₮, included in what leaves the wallet.`, simulated: false });
+    await activity.log({ wallet, kind: "quote_accepted", title: `Rate confirmed: ${rate.toFixed(2)} ${corridor.tokenSymbol} per USDT`, detail: `${ev.reason} Exchange fee ${(Number(quote.feeAmount) / 1e6).toFixed(4)} USDT, already included.`, simulated: false });
     await tasks.put({ ...task, status: "quoted" });
 
-    // Approval (reset first if a non-zero allowance is too low: USD₮ refuses nonzero -> nonzero).
+    // Permission to use USDT (reset to zero first when needed: USDT refuses nonzero -> nonzero).
     const allowance = await erc20Allowance(USDT_CELO, wallet, spender);
     if (allowance < BigInt(quote.takerPays)) {
       await tasks.put({ ...task, status: "approving" });
       if (allowance > 0n) {
         const reset = await executeAgentCall(r, buildApprovalReset(USDT_CELO, spender));
-        await transactions.put({ id: newId("tx"), wallet, kind: "approval_reset", status: reset.status === "CONFIRMED" ? "confirmed" : reset.status === "FAILED" ? "failed" : "pending", hash: reset.transactionHash, callsId: reset.callsId, token: USDT_CELO, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
-        if (reset.status !== "CONFIRMED") return failTask(task, `Allowance reset did not confirm (${reset.status}).`);
+        await transactions.put({ id: newId("tx"), wallet, kind: "approval_reset", status: txStatusOf(reset.status), hash: reset.transactionHash, callsId: reset.callsId, token: USDT_CELO, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
+        if (reset.status !== "CONFIRMED") return failTask(task, reset.status === "PENDING" ? "Still waiting for the network to confirm a permission update. Nothing was exchanged; monera will check again." : "The network rejected a permission update. Nothing was exchanged.");
       }
       const a = q.transactions.approval;
       const ar = await executeAgentCall(r, { to: a.to as Address, data: a.data as Hex, value: 0n });
       task.approvalTx = ar.transactionHash;
-      await transactions.put({ id: newId("tx"), wallet, kind: "approval", status: ar.status === "CONFIRMED" ? "confirmed" : ar.status === "FAILED" ? "failed" : "pending", hash: ar.transactionHash, callsId: ar.callsId, token: USDT_CELO, amountAtomic: approvalCheck.amount?.toString(), counterparty: spender, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
-      await activity.log({ wallet, kind: "approval_sent", title: ar.status === "CONFIRMED" ? "Approved USD₮ for Textile settlement" : `Approval ${ar.status.toLowerCase()}`, detail: `Spender ${spender}.`, txHash: ar.transactionHash, simulated: false });
-      if (ar.status !== "CONFIRMED") return failTask(task, `Approval did not confirm (${ar.status}).`);
+      await transactions.put({ id: newId("tx"), wallet, kind: "approval", status: txStatusOf(ar.status), hash: ar.transactionHash, callsId: ar.callsId, token: USDT_CELO, amountAtomic: approvalCheck.amount?.toString(), counterparty: spender, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
+      await activity.log({ wallet, kind: "approval_sent", title: ar.status === "CONFIRMED" ? "Allowed the exchange to use your USDT" : "Permission to use USDT not confirmed", detail: `Only the amount needed for this conversion (${fmt(quote.takerPays, USDT_DECIMALS)} USDT).`, txHash: ar.transactionHash, simulated: false });
+      if (ar.status !== "CONFIRMED") return failTask(task, ar.status === "PENDING" ? "The network hasn't confirmed the permission yet. Nothing was exchanged; monera will check again." : "The network rejected the permission. Nothing was exchanged.");
     }
 
     if (Date.now() >= Date.parse(quote.expiresAt)) {
       await cancelRfq(q.rfqId, q.claimToken).catch(() => undefined);
-      await activity.log({ wallet, kind: "quote_rejected", title: "Quote expired during approval", detail: "Requesting a fresh quote instead of sending a late swap.", simulated: false });
+      await activity.log({ wallet, kind: "quote_rejected", title: "Exchange rate expired", detail: "The rate expired while preparing. Asking for a new one instead of sending late.", simulated: false });
       continue;
     }
 
@@ -254,26 +342,33 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
     const s = q.transactions.swap!;
     const sr = await executeAgentCall(r, { to: s.to as Address, data: s.data as Hex, value: 0n });
     task.swapTx = sr.transactionHash;
-    await transactions.put({ id: newId("tx"), wallet, kind: "swap", status: sr.status === "CONFIRMED" ? "confirmed" : sr.status === "FAILED" ? "failed" : "pending", hash: sr.transactionHash, callsId: sr.callsId, token: USDT_CELO, amountAtomic: quote.takerPays, counterparty: s.to as Address, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
+    await transactions.put({ id: newId("tx"), wallet, kind: "swap", status: txStatusOf(sr.status), hash: sr.transactionHash, callsId: sr.callsId, token: USDT_CELO, amountAtomic: quote.takerPays, counterparty: s.to as Address, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
     if (sr.transactionHash) await submitRfq(q.rfqId, sr.transactionHash, q.claimToken).catch(() => undefined);
-    if (sr.status !== "CONFIRMED" || !sr.transactionHash) return failTask(task, `Swap ${sr.status.toLowerCase()}; nothing is reported as converted until the chain confirms it.`);
+    if (sr.status === "PENDING") {
+      // Unknown outcome: never resend. The next run checks the chain first (reconcilePending).
+      await tasks.put({ ...task, status: "pending_confirmation" });
+      await activity.log({ wallet, kind: "decision", title: "Waiting for confirmation", detail: "The conversion was sent and is waiting for the network to confirm it. monera will not send it again.", txHash: sr.transactionHash, simulated: false });
+      return { outcome: "pending", reason: "Your conversion was sent and is waiting for the network to confirm it.", taskId: task.id };
+    }
+    if (sr.status !== "CONFIRMED" || !sr.transactionHash) return failTask(task, "The network rejected the conversion. No money was exchanged.");
 
     const received = await receivedFromReceipt(sr.transactionHash, corridor.tokenAddress, wallet);
-    if (received === null) return failTask(task, "Swap receipt is not a success. Not counted as converted.");
+    if (received === null) return failTask(task, "The conversion couldn't be confirmed on the network, so it isn't counted as completed.");
     task.receivedAtomic = received.toString();
     await tasks.put({ ...task, status: "settled" });
-    await activity.log({ wallet, kind: "conversion_executed", title: `Converted ${(Number(quote.takerPays) / 1e6).toFixed(2)} USD₮ to ${(Number(received) / 10 ** corridor.tokenDecimals).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${corridor.tokenSymbol}`, detail: `Rate ${rate.toFixed(2)}. Settled on Celo by Textile's reactor.`, txHash: sr.transactionHash, simulated: false });
+    await activity.log({ wallet, kind: "conversion_executed", title: `Conversion completed: ${fmt(quote.takerPays, USDT_DECIMALS)} USDT to ${fmt(received, corridor.tokenDecimals)} ${corridor.tokenSymbol}`, detail: `Rate ${rate.toFixed(2)} ${corridor.tokenSymbol} per USDT. Fee ${(Number(quote.feeAmount) / 1e6).toFixed(4)} USDT. Confirmed on Celo.`, txHash: sr.transactionHash, simulated: false });
     await audit.log({ wallet, actor: "agent", action: "conversion", detail: `${quote.takerPays} USDT atomic -> ${received} ${corridor.tokenSymbol} atomic, tx ${sr.transactionHash}` });
-    return { outcome: "converted", reason: `Converted at ${rate.toFixed(2)}.`, taskId: task.id };
+    return { outcome: "converted", reason: `Converted ${fmt(quote.takerPays, USDT_DECIMALS)} USDT to ${fmt(received, corridor.tokenDecimals)} ${corridor.tokenSymbol}.`, taskId: task.id };
   }
   await tasks.put({ ...task, status: "waiting", error: "attempts exhausted" });
-  return { outcome: "waiting", reason: "No usable quote after the retry limit.", taskId: task.id };
+  return { outcome: "waiting", reason: "We can't get a confirmed exchange rate right now. Your funds are safe. monera will try again later.", taskId: task.id };
 }
 
 async function failTask(task: ConversionTask, why: string): Promise<RunResult> {
-  await tasks.put({ ...task, status: "failed", error: why });
-  await activity.log({ wallet: task.wallet, kind: "conversion_failed", title: "Conversion did not complete", detail: why, txHash: task.swapTx ?? task.approvalTx, simulated: false });
-  return { outcome: "failed", reason: why, taskId: task.id };
+  const pendingish = /hasn't confirmed|Still waiting/.test(why);
+  await tasks.put({ ...task, status: pendingish ? "pending_confirmation" : "failed", error: why });
+  await activity.log({ wallet: task.wallet, kind: "conversion_failed", title: pendingish ? "Waiting for confirmation" : "Conversion failed", detail: why, txHash: task.swapTx ?? task.approvalTx, simulated: false });
+  return { outcome: pendingish ? "pending" : "failed", reason: why, taskId: task.id };
 }
 
 /**

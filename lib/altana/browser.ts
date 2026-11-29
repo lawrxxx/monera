@@ -139,6 +139,12 @@ export async function grantSession(w: StoredWallet, p: PreparedSession, onStatus
   });
 }
 
+/** Manual conversion: the user's passkey approves the exact calls monera prepared and checked, as one batched wallet action. */
+export async function executeWithPasskey(w: StoredWallet, calls: { to: Address; data: Hex; value: string }[], feeToken: Address) {
+  const c = await client();
+  return c.execute({ wallet: { address: w.address }, signer: await adminSigner(w), calls: calls.map((x) => ({ to: x.to, data: x.data, value: BigInt(x.value) })), feeToken, chainId: CELO_CHAIN_ID });
+}
+
 export async function revokeSession(w: StoredWallet, sessionPublicKey: Hex, onStatus?: (s: string) => void) {
   const c = await client();
   return c.revokeSession({ wallet: { address: w.address }, signer: await adminSigner(w), session: sessionPublicKey, onStatus: (s) => onStatus?.(s) });

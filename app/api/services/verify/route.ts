@@ -1,3 +1,4 @@
+import { rateLimit } from "@/lib/security/ratelimit";
 import { merchantConfigured, x402Merchant } from "@/lib/x402/merchant";
 import { runPreTradeVerification, verificationRequest } from "@/lib/x402/verification";
 import { json, serverError } from "@/lib/validation/http";
@@ -9,6 +10,8 @@ export const maxDuration = 90;
  * X-PAYMENT is settled on Celo before the verification runs.
  */
 export async function POST(req: Request) {
+  const limited = await rateLimit(req, "x402-service", 30, 60);
+  if (limited) return limited;
   const cfg = merchantConfigured();
   if (!cfg.ok) return json({ error: "x402 service not configured on this deployment", missing: cfg.missing }, { status: 503 });
   try {
