@@ -88,8 +88,10 @@ await page.screenshot({ path: `${OUT}/10-demo.png`, fullPage: true });
 
 // Auth: a new context has no cookie -> API refuses
 const anon = await browser.newContext();
-const r = await anon.request.get(`${BASE}/api/wallet`);
-check("API refuses without passkey sign-in", r.status() === 401);
+const ap = await anon.newPage();
+await ap.goto(`${BASE}/demo`);
+const status = await ap.evaluate(async () => (await fetch("/api/wallet")).status);
+check("API refuses without passkey sign-in", status === 401);
 
 // Mobile layouts
 const mobile = await browser.newContext({ ...devices["iPhone 13"] });
