@@ -3,7 +3,7 @@ import type { Address, Hex } from "viem";
 import { CELO_CHAIN_ID, USDT_CELO, USDT_DECIMALS } from "@/lib/config/chain";
 import type { Corridor } from "@/types/corridor";
 import { erc20Allowance, erc20Balance, publicClient } from "@/lib/blockchain/client";
-import { requestFirmQuote, submitRfq, TextileError } from "@/lib/textile/client";
+import { textileAuthMode, requestFirmQuote, submitRfq, TextileError } from "@/lib/textile/client";
 import { effectiveRate } from "@/lib/textile/rate";
 import { buildPermissions } from "@/lib/altana/permissions";
 import { buildApprovalReset, checkApproval, checkSwap } from "@/lib/agent/validate";
@@ -24,8 +24,18 @@ import { decodeEventLog, erc20Abi } from "viem";
  * Needs TEXTILE_API_KEY: without a partner key Textile asks the wallet to
  * sign a proof of control, which a passkey can't produce through the SDK.
  */
-export function manualAvailable(): { ok: boolean; reason?: string } {
-  return process.env.TEXTILE_API_KEY ? { ok: true } : { ok: false, reason: "Converting with your own approval needs a Textile partner key on this site, which isn't configured yet." };
+export async function manualAvailable(): Promise<{ ok: boolean; reason?: string }> {
+  const mode = await textileAuthMode();
+  if (mode === "partner") return { ok: true };
+  return {
+    ok: false,
+    reason:
+      mode === "test_key"
+        ? "Converting with your own approval needs a live Textile key. The key set up on this site only works on test networks."
+        : mode === "invalid_key"
+          ? "Converting with your own approval needs a valid Textile key. The key set up on this site was rejected."
+          : "Converting with your own approval needs a Textile partner key on this site, which isn't configured yet.",
+  };
 }
 
 // Same contract scope the automatic assistant gets; reused here only to check targets.
@@ -36,7 +46,7 @@ export type PrepareResult =
   | { ok: false; status: number; error: string };
 
 export async function prepareManual(wallet: Address, corridor: Corridor, amount: bigint): Promise<PrepareResult> {
-  const avail = manualAvailable();
+  const avail = await manualAvailable();
   if (!avail.ok) return { ok: false, status: 503, error: avail.reason! };
   if (amount < 1_000_000n) return { ok: false, status: 400, error: "The smallest conversion is 1 USDT." };
   const balance = await erc20Balance(USDT_CELO, wallet).catch(() => null);

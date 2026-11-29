@@ -22,7 +22,13 @@ export async function POST(req: Request) {
     const rate = q.status === "preview" && q.takerPays && q.buyAmount ? effectiveRate({ takerPays: q.takerPays, buyAmount: q.buyAmount, sellDecimals: c.sourceDecimals, buyDecimals: c.tokenDecimals }) : null;
     return json({ corridorId: c.id, ...q, rate, tokenDecimals: c.tokenDecimals, source: "textile_preview", at: new Date().toISOString() });
   } catch (e) {
-    if (e instanceof TextileError) return json({ error: "We can't get an exchange rate right now. Your funds are safe. Try again later." }, { status: e.transient ? 503 : 400 });
+    if (e instanceof TextileError) {
+      console.error("[monera] preview", e.message);
+      return json(
+        { error: e.transient ? "The exchange isn't responding right now. Your funds are safe. Try again in a moment." : "The exchange couldn't price this conversion right now. Your funds are safe. Try again later.", code: e.transient ? "exchange_unreachable" : "exchange_refused" },
+        { status: e.transient ? 503 : 502 },
+      );
+    }
     return serverError(e, "We can't get an exchange rate right now. Try again later.");
   }
 }

@@ -1,6 +1,6 @@
 import "server-only";
 import { toHex, type Address, type Hex } from "viem";
-import { TEXTILE_API_URL } from "@/lib/config/chain";
+import { CELO_CHAIN_ID, TEXTILE_API_URL, USDT_CELO } from "@/lib/config/chain";
 import { firmQuoteSchema, previewSchema, rfqStatusSchema, type FirmQuote, type Preview, type RfqStatus } from "./schemas";
 
 /**
@@ -36,20 +36,61 @@ export function __setTextileFetch(f: FetchLike) {
   fetchImpl = f;
 }
 
-function headers(extra: Record<string, string> = {}): Record<string, string> {
+/**
+ * Whether TEXTILE_API_KEY works for Celo mainnet. Textile test keys are
+ * refused for chain 42220 ("chainId 42220 is not available for test keys").
+ * When that happens monera stops sending the key and uses Textile's keyless
+ * mode (the same mode it uses with no key at all) instead of failing every
+ * request. "unchecked" until the first keyed call answers.
+ */
+type KeyState = "none" | "unchecked" | "live" | "test_only" | "invalid";
+let keyState: KeyState | null = null;
+const TEST_KEY_REFUSAL = /not available for test keys/i;
+const INVALID_KEY = /invalid api key/i;
+
+function currentKeyState(): KeyState {
+  if (!process.env.TEXTILE_API_KEY) return "none";
+  return keyState ?? "unchecked";
+}
+/** True when requests should carry the partner key. */
+function keyUsable(): boolean {
+  const s = currentKeyState();
+  return s === "unchecked" || s === "live";
+}
+
+function headers(extra: Record<string, string> = {}, withKey = keyUsable()): Record<string, string> {
   const h: Record<string, string> = { "content-type": "application/json", ...extra };
   const key = process.env.TEXTILE_API_KEY;
-  if (key) h.authorization = `Bearer ${key}`;
+  if (key && withKey) h.authorization = `Bearer ${key}`;
   return h;
 }
 
 async function call<T>(method: "GET" | "POST", path: string, body: unknown, schema: { parse: (v: unknown) => T }, extra?: Record<string, string>, timeoutMs = 75_000): Promise<T> {
+  const keyed = keyUsable() && Boolean(process.env.TEXTILE_API_KEY);
+  try {
+    const out = await callOnce(method, path, body, schema, extra, timeoutMs, keyed);
+    if (keyed) keyState = "live";
+    return out;
+  } catch (e) {
+    if (keyed && e instanceof TextileError && e.httpStatus >= 400 && e.httpStatus < 500) {
+      const next: KeyState | null = TEST_KEY_REFUSAL.test(e.message) ? "test_only" : e.httpStatus === 401 && INVALID_KEY.test(e.message) ? "invalid" : null;
+      if (next) {
+        if (keyState !== next) console.warn(`[monera] TEXTILE_API_KEY ${next === "test_only" ? "is a test key and can't be used on Celo mainnet" : "was rejected as invalid"}; using Textile's keyless mode instead.`);
+        keyState = next;
+        return callOnce(method, path, body, schema, extra, timeoutMs, false);
+      }
+    }
+    throw e;
+  }
+}
+
+async function callOnce<T>(method: "GET" | "POST", path: string, body: unknown, schema: { parse: (v: unknown) => T }, extra: Record<string, string> | undefined, timeoutMs: number, withKey: boolean): Promise<T> {
   let res: Response;
   let text: string;
   try {
     res = await fetchImpl(`${TEXTILE_API_URL}${path}`, {
       method,
-      headers: headers(extra),
+      headers: headers(extra, withKey),
       body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
       signal: AbortSignal.timeout(timeoutMs),
       cache: "no-store",
@@ -121,7 +162,7 @@ export async function requestFirmQuote(p: SwapParams & { taker: Address }, signP
     return await call("POST", "/rfq/request", body, firmQuoteSchema);
   } catch (e) {
     const needsProof = e instanceof TextileError && e.httpStatus === 401 && e.reason === "proof_of_control_required";
-    if (!needsProof || process.env.TEXTILE_API_KEY || !signProof) throw e;
+    if (!needsProof || keyUsable() || !signProof) throw e;
     return call("POST", "/rfq/request", { ...body, takerProof: await signProof() }, firmQuoteSchema);
   }
 }
@@ -136,4 +177,23 @@ export function submitRfq(rfqId: string, txHash: Hex, claim?: string) {
 }
 export function rfqStatus(rfqId: string, claim?: string): Promise<RfqStatus> {
   return call("GET", `/rfq/${encodeURIComponent(rfqId)}`, undefined, rfqStatusSchema, claimHeader(claim), 30_000);
+}
+
+/**
+ * How monera talks to Textile on Celo mainnet: "partner" (a live key works),
+ * "test_key" (a key is set but only works on test networks, so monera uses
+ * keyless mode), "keyless" (no key). Checks the key once with a preview.
+ */
+export async function textileAuthMode(): Promise<"partner" | "test_key" | "invalid_key" | "keyless"> {
+  if (currentKeyState() === "unchecked") {
+    await preview({ chainId: CELO_CHAIN_ID, sellToken: USDT_CELO, buyToken: "0xF6829D7393dAe24509eb1E52eE8e572e2E271a4f", sellAmount: 10_000_000n }).catch(() => undefined);
+  }
+  const s = currentKeyState();
+  // "unchecked" here means the check couldn't reach Textile; don't claim the key works.
+  return s === "live" ? "partner" : s === "test_only" ? "test_key" : s === "invalid" ? "invalid_key" : s === "none" ? "keyless" : "keyless";
+}
+
+/** Test hook. */
+export function __resetTextileKeyState() {
+  keyState = null;
 }

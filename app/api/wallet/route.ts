@@ -12,8 +12,8 @@ export async function GET() {
   const a = await requireWallet();
   if ("response" in a) return a.response;
   try {
-    const [record, state] = await Promise.all([wallets.get(a.wallet), walletState(a.wallet)]);
-    return json({ record, ...state, storage: storageInfo(), services: { verification: merchantConfigured().ok, textilePartnerKey: Boolean(process.env.TEXTILE_API_KEY), manualConversion: manualAvailable().ok } });
+    const [record, state, manual] = await Promise.all([wallets.get(a.wallet), walletState(a.wallet), manualAvailable()]);
+    return json({ record, ...state, storage: storageInfo(), services: { verification: merchantConfigured().ok, textilePartnerKey: manual.ok, manualConversion: manual.ok, manualReason: manual.reason ?? null } });
   } catch (e) {
     return serverError(e, "Could not load the wallet.");
   }

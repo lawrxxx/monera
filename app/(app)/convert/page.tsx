@@ -17,7 +17,14 @@ import { fmtRate, fmtUnits, timeAgo } from "@/lib/utils";
 import { agentStatus } from "@/components/agent/status";
 import { CONVERSION_LABEL } from "@/components/activity/labels";
 
-type Estimate = { status: "preview" | "no_quote"; buyAmount?: string; takerPays?: string; feeAmount?: string; reason?: string; availableSellAmount?: string; rate: number | null; at: string; error?: string };
+type Estimate = { status: "preview" | "no_quote" | "error"; buyAmount?: string; takerPays?: string; feeAmount?: string; reason?: string; availableSellAmount?: string; rate: number | null; at: string; error?: string };
+
+/** Plain words for Textile's no_quote reasons. */
+function noQuoteText(reason?: string): string {
+  if (reason === "no_makers_online") return "No exchange partners are offering this currency right now.";
+  if (reason === "no_restricted_liquidity" || reason === "no_valid_quote") return "No exchange partner can take this amount right now.";
+  return "No exchange partner is offering a rate for this amount right now.";
+}
 type Confirmed = { taskId: string; calls: { to: `0x${string}`; data: `0x${string}`; value: string }[]; quote: { takerPays: string; buyAmount: string; feeAmount: string; rate: number; expiresAt: string } };
 type Done = { status: "settled" | "failed" | "pending"; receivedAtomic?: string; error?: string; txHash?: string; spent: string; fee: string };
 
@@ -48,9 +55,12 @@ function ConvertInner({ v }: { v: WalletView }) {
     if (!c || !valid) return;
     const t = setTimeout(async () => {
       setLoading(true);
-      const r = await fetch("/api/textile/preview", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ corridorId: c.id, amount }) });
-      const j = await r.json().catch(() => ({ error: "Estimate unavailable" }));
-      setEst(r.ok ? j : { ...j, status: "no_quote", rate: null, at: new Date().toISOString() });
+      const r = await fetch("/api/textile/preview", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ corridorId: c.id, amount }) }).catch(() => null);
+      const j = r ? await r.json().catch(() => ({})) : {};
+      // Only a Textile "preview" with an amount and a rate counts as an estimate. Anything else is shown as unavailable.
+      if (r?.ok && j.status === "preview" && j.buyAmount && j.rate) setEst(j);
+      else if (r?.ok && j.status === "no_quote") setEst({ ...j, rate: null, buyAmount: undefined, at: new Date().toISOString() });
+      else setEst({ status: "error", rate: null, at: new Date().toISOString(), error: j.error ?? "We can't reach the exchange right now. Your funds are safe. Try again in a moment." });
       setLoading(false);
     }, 450);
     return () => clearTimeout(t);
@@ -63,6 +73,7 @@ function ConvertInner({ v }: { v: WalletView }) {
   }, [confirmed]);
 
   const e = valid ? est : null;
+  const hasEstimate = Boolean(e && e.status === "preview" && e.buyAmount && e.rate);
   const secondsLeft = confirmed ? Math.max(0, Math.floor((Date.parse(confirmed.quote.expiresAt) - now) / 1000)) : 0;
   const floor = v.prefs.rateFloor ? Number(v.prefs.rateFloor) : null;
 
@@ -118,6 +129,8 @@ function ConvertInner({ v }: { v: WalletView }) {
   }
 
   const blockedReason = !c ? "Choose your preferred currency first." : !valid ? "Enter at least 1 USDT." : !enough ? "You don't have enough USDT available for this conversion." : null;
+  // A confirmed rate is only requested when Textile is currently offering an estimate for this amount.
+  const noRateReason = !blockedReason && !confirmed && !loading && e && !hasEstimate ? "You can get a confirmed rate once an exchange rate is available." : null;
 
   return (
     <>
@@ -143,33 +156,36 @@ function ConvertInner({ v }: { v: WalletView }) {
               <div className="bg-white p-5">
                 <p className="text-xs uppercase tracking-[0.14em] text-ink-muted">{confirmed ? "You will receive" : "You would receive about"}</p>
                 <p className="num mt-2 h-12 font-mono text-2xl leading-[3rem] text-petrol">
-                  {confirmed ? fmtUnits(confirmed.quote.buyAmount, c.tokenDecimals) : loading ? "…" : e?.status === "preview" && e.buyAmount ? fmtUnits(e.buyAmount, c.tokenDecimals) : "—"}
+                  {confirmed ? fmtUnits(confirmed.quote.buyAmount, c.tokenDecimals) : loading ? "…" : hasEstimate ? fmtUnits(e!.buyAmount!, c.tokenDecimals) : "—"}
                   <span className="ml-2 text-sm text-ink-muted">{c.tokenSymbol}</span>
                 </p>
-                <p className="mt-1 text-xs text-ink-muted">{confirmed ? `Confirmed rate · expires in ${secondsLeft}s` : e?.at ? `Estimate only · updated ${timeAgo(e.at)}` : "Enter an amount"}</p>
+                <p className="mt-1 text-xs text-ink-muted">{confirmed ? `Confirmed rate · expires in ${secondsLeft}s` : !valid ? "Enter an amount" : loading ? "Checking the exchange…" : hasEstimate ? `Estimate only · updated ${timeAgo(e!.at)}` : e ? "No estimate available" : "Checking the exchange…"}</p>
               </div>
             </div>
 
             <dl className="mt-6 divide-y rule border-y rule text-sm">
               <Row k="Destination currency" v={`${c.tokenSymbol} (${c.currencyName})`} />
-              <Row k={confirmed ? "Confirmed exchange rate" : "Estimated exchange rate"} v={confirmed ? `${fmtRate(confirmed.quote.rate)} ${c.tokenSymbol} per USDT` : e?.rate ? `${fmtRate(e.rate)} ${c.tokenSymbol} per USDT` : "—"} />
-              <Row k="Exchange fee (included)" v={confirmed ? `${fmtUnits(confirmed.quote.feeAmount, 6, 4)} USDT` : e?.feeAmount ? `${fmtUnits(e.feeAmount, 6, 4)} USDT` : "—"} />
-              <Row k="Your minimum rate" v={floor ? <>{fmtRate(floor)} {(confirmed?.quote.rate ?? e?.rate) ? ((confirmed?.quote.rate ?? e!.rate!) >= floor ? <Badge tone="live" className="ml-2">met</Badge> : <Badge tone="warn" className="ml-2">not met</Badge>) : null}</> : "None set"} />
-              <Row k="Rate status" v={confirmed ? (secondsLeft > 0 ? <Badge tone="live">Confirmed · {secondsLeft}s left</Badge> : <Badge tone="warn">Expired</Badge>) : <Badge>Estimate</Badge>} />
+              <Row k={confirmed ? "Confirmed exchange rate" : "Estimated exchange rate"} v={confirmed ? `${fmtRate(confirmed.quote.rate)} ${c.tokenSymbol} per USDT` : hasEstimate ? `${fmtRate(e!.rate!)} ${c.tokenSymbol} per USDT` : "Not available"} />
+              <Row k="Exchange fee (included)" v={confirmed ? `${fmtUnits(confirmed.quote.feeAmount, 6, 4)} USDT` : hasEstimate && e!.feeAmount ? `${fmtUnits(e!.feeAmount, 6, 4)} USDT` : "Not available"} />
+              <Row k="Your minimum rate" v={floor ? <>{fmtRate(floor)} {(confirmed?.quote.rate ?? (hasEstimate ? e!.rate : null)) ? ((confirmed?.quote.rate ?? e!.rate!) >= floor ? <Badge tone="live" className="ml-2">met</Badge> : <Badge tone="warn" className="ml-2">not met</Badge>) : null}</> : "None set"} />
+              <Row k="Rate status" v={confirmed ? (secondsLeft > 0 ? <Badge tone="live">Confirmed · {secondsLeft}s left</Badge> : <Badge tone="warn">Expired</Badge>) : !valid ? "—" : loading || !e ? <Badge>Checking…</Badge> : hasEstimate ? <Badge>Estimate</Badge> : <Badge tone="danger">No rate available</Badge>} />
             </dl>
-            <p className="mt-2 text-xs text-ink-muted">Estimates can change. The amount you receive is fixed only when you get a confirmed rate. A small network fee is also paid in USDT.</p>
+            {(hasEstimate || confirmed) && <p className="mt-2 text-xs text-ink-muted">Estimates can change. The amount you receive is fixed only when you get a confirmed rate. A small network fee is also paid in USDT.</p>}
 
-            {e?.status === "no_quote" && !confirmed && (
+            {!confirmed && !loading && e?.status === "no_quote" && (
               <Notice tone="warn" className="mt-4" title="No exchange rate right now">
-                We can&apos;t get an exchange rate for this amount right now. Your funds are safe. Try again later.
-                {e.availableSellAmount ? ` About ${fmtUnits(e.availableSellAmount, 6)} USDT can be exchanged at the moment.` : ""}
+                {noQuoteText(e.reason)} Your funds are safe; nothing was converted.
+                {e.availableSellAmount && BigInt(e.availableSellAmount) >= 1_000_000n ? ` Up to about ${fmtUnits(e.availableSellAmount, 6)} USDT can be exchanged at the moment; try a smaller amount.` : " Try again later."}
               </Notice>
+            )}
+            {!confirmed && !loading && e?.status === "error" && (
+              <Notice tone="warn" className="mt-4" title="Exchange rates unavailable">{e.error}</Notice>
             )}
 
             <div className="mt-6 space-y-3">
               {v.services.manualConversion ? (
                 !confirmed ? (
-                  <Button size="lg" className="w-full sm:w-auto" disabled={Boolean(blockedReason) || busy !== null} onClick={getConfirmedRate}>
+                  <Button size="lg" className="w-full sm:w-auto" disabled={Boolean(blockedReason) || Boolean(noRateReason) || loading || !hasEstimate || busy !== null} onClick={getConfirmedRate}>
                     {busy === "quote" ? "Getting a confirmed rate…" : "Get confirmed rate"}
                   </Button>
                 ) : (
@@ -182,15 +198,16 @@ function ConvertInner({ v }: { v: WalletView }) {
                   </div>
                 )
               ) : st.key === "on" ? (
-                <Button size="lg" disabled={Boolean(blockedReason) || busy !== null} onClick={convertWithAssistant}>
+                <Button size="lg" disabled={Boolean(blockedReason) || Boolean(noRateReason) || busy !== null} onClick={convertWithAssistant}>
                   {busy === "auto" ? "Converting… this can take a minute" : "Convert now"}
                 </Button>
               ) : (
                 <Notice tone="info" title="Conversion isn't available yet">
-                  Converting with your own approval isn&apos;t enabled on this site yet. You can <Link href="/automatic" className="underline">turn on automatic conversion</Link> to let monera convert within your limits.
+                  {v.services.manualReason ?? "Converting with your own approval isn't enabled on this site yet."} You can <Link href="/automatic" className="underline">turn on automatic conversion</Link> to let monera convert within your limits.
                 </Notice>
               )}
               {blockedReason && valid !== false && <p className="text-sm text-ink-muted">{blockedReason}</p>}
+              {noRateReason && <p className="text-sm text-ink-muted">{noRateReason}</p>}
               {!v.services.manualConversion && st.key === "on" && <p className="text-xs text-ink-muted">monera converts your balance within your limits ({v.prefs.minConvertAmount} to {v.prefs.maxConvertAmount} USDT per conversion).</p>}
               {confirmed && <p className="text-xs text-ink-muted">You&apos;ll confirm with Face ID, your fingerprint or your device PIN. Allowing the exchange to use your USDT and the conversion itself happen together.</p>}
             </div>

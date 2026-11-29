@@ -14,6 +14,7 @@
     "e2e:identity": "node tests/e2e/identity.mjs",
     "e2e:automatic": "node tests/e2e/automatic.mjs",
     "e2e:send": "node tests/e2e/send.mjs",
+    "e2e:convert": "node tests/e2e/convert.mjs",
     "x402:wire": "node scripts/x402-wire-check.mjs"
   },
   "dependencies": {
