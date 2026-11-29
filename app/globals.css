@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+/*
+ * monera design tokens. Petrol carries the brand, lime marks the one action
+ * that matters on a screen, ivory is where reading happens. No gradients,
+ * hairline rules over boxes, tabular numbers for money.
+ */
+@theme {
+  --color-petrol: #172b3a;
+  --color-petrol-900: #0f1e29;
+  --color-petrol-700: #23405a;
+  --color-petrol-600: #2e5068;
+  --color-lime: #d5f06d;
+  --color-lime-600: #bfdc4f;
+  --color-ivory: #f4f3ec;
+  --color-ivory-200: #e8e6da;
+  --color-ivory-300: #d9d6c6;
+  --color-teal: #91b6ac;
+  --color-teal-700: #4f7a6f;
+  --color-charcoal: #202b30;
+  --color-ink-muted: #56636a;
+  --color-danger: #b4432f;
+  --color-danger-soft: #f6e3de;
+  --color-ok: #2f6b4f;
+  --color-warn: #8a6a12;
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+}
+
+:root {
+  color-scheme: light;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background: var(--color-ivory);
+  color: var(--color-charcoal);
+  font-family: var(--font-sans);
+  font-feature-settings: "ss01", "cv11";
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+.rule {
+  border-color: color-mix(in oklab, var(--color-charcoal) 12%, transparent);
+}
+
+.rule-dark {
+  border-color: color-mix(in oklab, var(--color-ivory) 14%, transparent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-lime-600);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -1,0 +1,115 @@
+import "server-only";
+import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
+import { cookies } from "next/headers";
+import { getAddress, isAddress, type Address, type Hex } from "viem";
+import { WebAuthnP256, PublicKey, Signature } from "ox";
+import { getKeys } from "@altananetwork/sdk";
+import { kv } from "@/lib/store/kv";
+import { wallets } from "@/lib/store/repo";
+import { hasCode, publicClient } from "@/lib/blockchain/client";
+
+/**
+ * Wallet ownership. The user proves control of their wallet by signing a
+ * server-issued challenge with the wallet's passkey (WebAuthn P-256). The
+ * server verifies that signature against the passkey public key and, once the
+ * wallet is live on Celo, checks that key is the account's super-admin key
+ * on-chain. A short-lived, HMAC-signed, httpOnly cookie then carries the
+ * proven address. Every route that changes state requires it.
+ */
+const COOKIE = "monera_wallet";
+const TTL_S = 60 * 60 * 12;
+
+function cookieKey(): Buffer {
+  const s = process.env.AGENT_MASTER_SECRET;
+  if (!s || s.length < 32) throw new Error("AGENT_MASTER_SECRET is not set");
+  return Buffer.from(hkdfSync("sha256", Buffer.from(s), Buffer.from("monera"), Buffer.from("monera-cookie-v1"), 32));
+}
+
+function sign(payload: string): string {
+  return createHmac("sha256", cookieKey()).update(payload).digest("base64url");
+}
+
+export async function issueChallenge(): Promise<Hex> {
+  const c = `0x${randomBytes(32).toString("hex")}` as Hex;
+  await kv().set(`challenge:${c}`, 1, { ttlSeconds: 300 });
+  return c;
+}
+
+async function consumeChallenge(c: string): Promise<boolean> {
+  const key = `challenge:${c}`;
+  const ok = Boolean(await kv().get(key));
+  await kv().del(key);
+  return ok;
+}
+
+export interface AssertionInput {
+  address: string;
+  publicKey: Hex;
+  challenge: Hex;
+  signature: Hex;
+  metadata: { authenticatorData: Hex; clientDataJSON: string; challengeIndex?: number; typeIndex?: number; userVerificationRequired?: boolean };
+  origin: string;
+  rpId: string;
+}
+
+export async function verifyAssertion(a: AssertionInput): Promise<{ ok: true; address: Address } | { ok: false; reason: string }> {
+  if (!isAddress(a.address)) return { ok: false, reason: "bad address" };
+  if (!(await consumeChallenge(a.challenge))) return { ok: false, reason: "challenge expired or already used" };
+  let valid = false;
+  try {
+    valid = WebAuthnP256.verify({
+      challenge: a.challenge,
+      publicKey: PublicKey.fromHex(a.publicKey),
+      signature: Signature.fromHex(a.signature),
+      metadata: a.metadata,
+      origin: a.origin,
+      rpId: a.rpId,
+    });
+  } catch {
+    valid = false;
+  }
+  if (!valid) return { ok: false, reason: "passkey signature does not verify" };
+
+  const address = getAddress(a.address);
+  // Binding: the key must be the wallet's admin key. On-chain when the account exists, else the stored record.
+  if (await hasCode(address).catch(() => false)) {
+    const { keys } = await getKeys(publicClient(), address);
+    const match = keys.some((k) => k.isSuperAdmin && k.publicKey.toLowerCase() === a.publicKey.toLowerCase());
+    if (!match) return { ok: false, reason: "this passkey is not an admin key of the wallet on-chain" };
+  } else {
+    const rec = await wallets.get(address);
+    if (rec && rec.passkeyPublicKey.toLowerCase() !== a.publicKey.toLowerCase()) return { ok: false, reason: "wallet is registered to a different passkey" };
+  }
+  return { ok: true, address };
+}
+
+export async function setWalletCookie(address: Address) {
+  const exp = Math.floor(Date.now() / 1000) + TTL_S;
+  const payload = `${address.toLowerCase()}.${exp}`;
+  (await cookies()).set(COOKIE, `${payload}.${sign(payload)}`, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", path: "/", maxAge: TTL_S });
+}
+
+export async function clearWalletCookie() {
+  (await cookies()).delete(COOKIE);
+}
+
+export async function authedWallet(): Promise<Address | null> {
+  const raw = (await cookies()).get(COOKIE)?.value;
+  if (!raw) return null;
+  const parts = raw.split(".");
+  if (parts.length !== 3) return null;
+  const [addr, exp, mac] = parts as [string, string, string];
+  const expected = sign(`${addr}.${exp}`);
+  const a = Buffer.from(mac);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  if (Number(exp) < Math.floor(Date.now() / 1000)) return null;
+  return isAddress(addr) ? getAddress(addr) : null;
+}
+
+/** For route handlers: the proven wallet, or a 401 response. */
+export async function requireWallet(): Promise<{ wallet: Address } | { response: Response }> {
+  const wallet = await authedWallet();
+  if (!wallet) return { response: Response.json({ error: "Sign in with your wallet passkey first." }, { status: 401 }) };
+  return { wallet };
+}
