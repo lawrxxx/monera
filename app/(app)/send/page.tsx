@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ClipboardPaste, Loader2, XCircle } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ClipboardPaste, Loader2, Search, XCircle } from "lucide-react";
 import type { Address, Hex } from "viem";
 import { RequireWallet } from "@/components/wallet/require-wallet";
 import { useWallet } from "@/components/wallet/wallet-provider";
@@ -47,6 +47,7 @@ function SendFlow({ v }: { v: WalletView }) {
   const [hash, setHash] = useState<Hex | null>(null);
   const [failReason, setFailReason] = useState<string | null>(null);
   const [pasteMsg, setPasteMsg] = useState<string | null>(null);
+  const [showName, setShowName] = useState(false);
   const seq = useRef(0);
 
   const loadBalances = useCallback(async () => {
@@ -54,6 +55,7 @@ function SendFlow({ v }: { v: WalletView }) {
     if (!r.ok) return setLoadErr(true);
     const j = (await r.json()) as { tokens: TokenRow[]; celoWei: string | null };
     setTokens(j.tokens);
+    setSel((cur) => cur ?? (j.tokens.find((t) => t.balanceAtomic && t.balanceAtomic !== "0") ?? j.tokens.find((t) => t.symbol === "USDT") ?? j.tokens[0])?.address ?? null);
     setCeloWei(j.celoWei ? BigInt(j.celoWei) : null);
     setLoadErr(false);
   }, []);
@@ -62,10 +64,10 @@ function SendFlow({ v }: { v: WalletView }) {
     return () => clearTimeout(t);
   }, [loadBalances]);
 
-  const token = tokens?.find((t) => t.address === sel) ?? null;
+  const token = useMemo(() => tokens?.find((t) => t.address === sel) ?? null, [tokens, sel]);
   const balance = token?.balanceAtomic != null ? BigInt(token.balanceAtomic) : null;
   const recipient = useMemo(() => (addr ? checkRecipient(addr, v.wallet) : null), [addr, v.wallet]);
-  const amountAtomic = token ? parseAmount(amount, token.decimals) : null;
+  const amountAtomic = useMemo(() => (token ? parseAmount(amount, token.decimals) : null), [token, amount]);
   const amountProblem = !token || !amount ? null : amountAtomic === null ? `Enter a number, using at most ${token.decimals} decimal places.` : amountAtomic <= 0n ? "Enter an amount above zero." : balance !== null && amountAtomic > balance ? NOT_ENOUGH : null;
   const sameToken = Boolean(fee && token && fee.feeToken.toLowerCase() === token.address.toLowerCase());
   const total = fee && amountAtomic !== null && sameToken ? amountAtomic + fee.feeAtomic : amountAtomic;
@@ -217,6 +219,7 @@ function SendFlow({ v }: { v: WalletView }) {
     setAmount("");
     setAddr("");
     setName("");
+    setShowName(false);
     setPrep(null);
     setFee(null);
     setHash(null);
@@ -291,74 +294,143 @@ function SendFlow({ v }: { v: WalletView }) {
   const canReview = Boolean(token && recipient?.ok && amountAtomic && !amountProblem && fee && prep && feeState === "idle" && !fundsProblem);
   return (
     <div className="mx-auto max-w-xl">
-      <PageHeader eyebrow="Send" title="Send money">Send your stablecoins to another wallet on the Celo network. You&apos;ll check everything before anything is sent.</PageHeader>
+      <PageHeader eyebrow="Send" title="Send money">Send stablecoins to another wallet on the Celo network. You&apos;ll check everything before it&apos;s sent.</PageHeader>
 
       <Step n={1} title="Choose what to send">
         {loadErr && <Notice tone="warn">We couldn&apos;t read your balances from the Celo network. <button className="underline" onClick={() => void loadBalances()}>Try again</button></Notice>}
         {!tokens && !loadErr && <p className="text-sm text-ink-muted" role="status">Checking your balances…</p>}
-        {tokens && (
-          <ul role="radiogroup" aria-label="Stablecoin to send" className="divide-y rule border-y rule">
-            {[...tokens].sort((x, y) => Number((y.balanceAtomic ?? "0") !== "0") - Number((x.balanceAtomic ?? "0") !== "0")).map((t) => {
-              const bal = t.balanceAtomic == null ? null : BigInt(t.balanceAtomic);
-              const on = sel === t.address;
-              return (
-                <li key={t.address}>
-                  <button role="radio" aria-checked={on} onClick={() => { setSel(t.address); setFee(null); setPrep(null); }} className={cn("flex w-full items-center justify-between gap-4 px-1 py-3 text-left transition-colors hover:bg-white", on && "bg-white")}>
-                    <span className="flex items-center gap-3">
-                      <span className={cn("flex size-4 shrink-0 items-center justify-center rounded-full border", on ? "border-petrol" : "border-charcoal/30")}>{on && <span className="size-2 rounded-full bg-petrol" />}</span>
-                      <span><span className="font-medium text-charcoal">{t.symbol}</span> <span className="text-sm text-ink-muted">{t.name}</span></span>
-                    </span>
-                    <span className={cn("text-right text-sm", bal === 0n ? "text-ink-muted" : "text-charcoal")}>{bal === null ? "Couldn't read" : `${formatAmount(bal, t.decimals, 4)} ${t.symbol}`}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        <p className="mt-2 text-xs text-ink-muted">All on the Celo network. Balances are read live from the network.</p>
+        {tokens && <TokenPicker tokens={tokens} sel={sel} onSelect={(a) => { setSel(a); setFee(null); setPrep(null); }} />}
       </Step>
 
       <Step n={2} title="Enter where to send it" disabled={!token}>
         <Label htmlFor="to" className="text-sm font-medium text-charcoal">Recipient&apos;s wallet address</Label>
-        <p className="mt-1 text-sm text-ink-muted">Enter the wallet address of the person you want to send money to.</p>
+        <p className="mt-0.5 text-sm text-ink-muted">Enter the wallet address of the person you want to send money to.</p>
         <div className="mt-2 flex gap-2">
           <Input id="to" value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="0x…" autoComplete="off" spellCheck={false} className="font-mono text-sm" disabled={!token} aria-invalid={recipient ? !recipient.ok : undefined} />
           <Button type="button" variant="outline" onClick={paste} disabled={!token} aria-label="Paste address"><ClipboardPaste className="size-4" /><span className="hidden sm:inline">Paste</span></Button>
         </div>
-        {pasteMsg && <p className="mt-2 text-sm text-ink-muted">{pasteMsg}</p>}
-        {recipient && !recipient.ok && recipient.code !== "empty" && <p className="mt-2 text-sm text-danger" role="alert">{recipient.message}</p>}
-        {recipient?.ok && <p className="mt-2 text-sm text-ok">Address looks valid: <span className="font-mono">{short(recipient.address)}</span></p>}
-        <Notice tone="info" className="mt-4">monera sends on the <strong>Celo</strong> network only. Make sure the recipient&apos;s wallet accepts {token?.symbol ?? "this stablecoin"} on Celo. If you&apos;re sending to an exchange, check that its deposit address is for Celo; money sent on the wrong network may be lost.</Notice>
-        <div className="mt-4">
-          <Label htmlFor="name" className="text-sm font-medium text-charcoal">Who is this for? <span className="font-normal text-ink-muted">(optional)</span></Label>
-          <Input id="name" value={name} onChange={(e) => setName(e.target.value.slice(0, 60))} placeholder="For example, Ada" className="mt-2" disabled={!token} />
-          <p className="mt-1 text-xs text-ink-muted">Only shown to you on the review screen. It isn&apos;t saved or sent.</p>
-        </div>
+        {pasteMsg && <p className="mt-1.5 text-sm text-ink-muted">{pasteMsg}</p>}
+        {recipient && !recipient.ok && recipient.code !== "empty" && <p className="mt-1.5 text-sm text-danger" role="alert">{recipient.message}</p>}
+        {recipient?.ok && <p className="mt-1.5 text-sm text-ok">Address looks valid: <span className="font-mono">{short(recipient.address)}</span></p>}
+        <p className="mt-3 flex gap-2 border-l-2 border-teal-700/60 pl-3 text-[13px] leading-snug text-ink-muted">
+          <span>monera sends on the <strong className="text-charcoal">Celo network only</strong>. Check the recipient accepts {token?.symbol ?? "this stablecoin"} on Celo; money sent on the wrong network may be lost.</span>
+        </p>
+        {showName || name ? (
+          <div className="mt-3">
+            <Label htmlFor="name" className="text-sm font-medium text-charcoal">Who is this for? <span className="font-normal text-ink-muted">(optional, only shown to you)</span></Label>
+            <Input id="name" value={name} onChange={(e) => setName(e.target.value.slice(0, 60))} placeholder="For example, Ada" className="mt-1.5" disabled={!token} autoFocus={showName && !name} />
+          </div>
+        ) : (
+          <button type="button" className="mt-2 text-sm text-teal-700 underline underline-offset-4 disabled:opacity-50" onClick={() => setShowName(true)} disabled={!token}>Add a name for your records (optional)</button>
+        )}
       </Step>
 
       <Step n={3} title="Enter the amount" disabled={!token || !recipient?.ok}>
-        <Label htmlFor="amount" className="text-sm font-medium text-charcoal">Amount to send</Label>
-        <div className="mt-2 flex items-center gap-3">
-          <Input id="amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.trim())} placeholder="0.00" disabled={!token || !recipient?.ok} className="max-w-[14rem]" />
-          <span className="text-sm text-ink-muted">{token?.symbol}</span>
-          <Button type="button" size="sm" variant="outline" onClick={sendMax} disabled={!token || !recipient?.ok || !balance}>Send maximum</Button>
+        <div className="flex items-baseline justify-between gap-3">
+          <Label htmlFor="amount" className="text-sm font-medium text-charcoal">Amount to send</Label>
+          {token && <span className="text-sm text-ink-muted">Available: <span className="font-medium text-charcoal">{balance === null ? "couldn't read" : `${formatAmount(balance, token.decimals)} ${token.symbol}`}</span></span>}
         </div>
-        {token && <p className="mt-2 text-sm text-ink-muted">Available: {balance === null ? "couldn't read" : `${formatAmount(balance, token.decimals)} ${token.symbol}`}</p>}
-        {amountProblem && <p className="mt-2 text-sm text-danger" role="alert">{amountProblem}</p>}
-        <div className="mt-4 border-y rule py-3 text-sm">
-          <div className="flex justify-between gap-4"><span className="text-ink-muted">Network fee</span><span>{feeState === "loading" ? "Working it out…" : fee ? feeText : "—"}</span></div>
-          {setupText && <div className="mt-1 flex justify-between gap-4"><span className="text-ink-muted">One-time wallet setup</span><span>{setupText}</span></div>}
-          {fee && amountAtomic !== null && <div className="mt-1 flex justify-between gap-4"><span className="text-ink-muted">Total leaving your wallet</span><span className="font-medium text-charcoal">{totalText}</span></div>}
-          <p className="mt-2 text-xs text-ink-muted">The network fee is a small charge paid to the Celo network to process your transfer. {fee && !sameToken && fee.feeSymbol ? `It's paid in ${fee.feeSymbol}.` : ""}</p>
+        <div className="mt-1.5 flex items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Input id="amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.trim())} placeholder="0.00" disabled={!token || !recipient?.ok} className="pr-16" />
+            <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-ink-muted">{token?.symbol}</span>
+          </div>
+          <Button type="button" variant="outline" onClick={sendMax} disabled={!token || !recipient?.ok || !balance} className="shrink-0">Send maximum</Button>
         </div>
-        {feeMsg && <Notice tone={feeMsg.startsWith(NOT_ENOUGH) ? "danger" : "warn"} className="mt-4">{feeMsg}</Notice>}
-        {fundsProblem && !feeMsg && <Notice tone="danger" className="mt-4">{fundsProblem}</Notice>}
+        {amountProblem && <p className="mt-1.5 text-sm text-danger" role="alert">{amountProblem}</p>}
+        <dl className="mt-3 space-y-1 border-y rule py-2.5 text-sm">
+          <div className="flex justify-between gap-4"><dt className="text-ink-muted">Network fee</dt><dd>{feeState === "loading" ? "Working it out…" : fee ? feeText : "—"}</dd></div>
+          {setupText && <div className="flex justify-between gap-4"><dt className="text-ink-muted">One-time wallet setup</dt><dd>{setupText}</dd></div>}
+          {fee && amountAtomic !== null && <div className="flex justify-between gap-4"><dt className="text-ink-muted">Total leaving your wallet</dt><dd className="font-medium text-charcoal">{totalText}</dd></div>}
+        </dl>
+        <p className="mt-1.5 text-xs text-ink-muted">The network fee is a small charge paid to the Celo network to process your transfer.{fee && !sameToken && fee.feeSymbol ? ` It's paid in ${fee.feeSymbol}.` : ""}</p>
+        {feeMsg && <Notice tone={feeMsg.startsWith(NOT_ENOUGH) ? "danger" : "warn"} className="mt-3">{feeMsg}</Notice>}
+        {fundsProblem && !feeMsg && <Notice tone="danger" className="mt-3">{fundsProblem}</Notice>}
       </Step>
 
-      <div className="mt-10">
+      {/* Mobile: stays visible just above the bottom navigation (and the phone's safe area). Desktop: inline. */}
+      <div className="sticky bottom-[calc(4.4rem+env(safe-area-inset-bottom))] z-10 -mx-4 border-t rule bg-ivory/95 px-4 py-3 backdrop-blur-sm sm:static sm:mx-0 sm:mt-4 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
         <Button size="lg" className="w-full sm:w-auto" disabled={!canReview} onClick={() => { setStage("review"); setAck(false); window.scrollTo({ top: 0 }); }}>Review transfer</Button>
-        {!canReview && token && recipient?.ok && amountAtomic && !amountProblem && feeState === "loading" && <p className="mt-2 text-xs text-ink-muted">Working out the network fee…</p>}
+        {!canReview && token && recipient?.ok && amountAtomic && !amountProblem && feeState === "loading" && <p className="mt-1.5 text-center text-xs text-ink-muted sm:text-left">Working out the network fee…</p>}
       </div>
+    </div>
+  );
+}
+
+/** Compact, searchable stablecoin selector. Every supported token stays listed with its live balance. */
+function TokenPicker({ tokens, sel, onSelect }: { tokens: TokenRow[]; sel: Address | null; onSelect: (a: Address) => void }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const boxRef = useRef<HTMLDivElement>(null);
+  const sorted = useMemo(() => [...tokens].sort((x, y) => Number((y.balanceAtomic ?? "0") !== "0") - Number((x.balanceAtomic ?? "0") !== "0")), [tokens]);
+  const shown = sorted.filter((t) => !q || `${t.symbol} ${t.name}`.toLowerCase().includes(q.trim().toLowerCase()));
+  const cur = tokens.find((t) => t.address === sel) ?? null;
+  const bal = (t: TokenRow) => (t.balanceAtomic == null ? "Couldn't read" : `${formatAmount(BigInt(t.balanceAtomic), t.decimals, 4)} ${t.symbol}`);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !boxRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, [open]);
+  return (
+    <div ref={boxRef} className="scroll-mt-16">
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={cur ? `Stablecoin: ${cur.symbol}, ${bal(cur)} available. Change` : "Choose a stablecoin"}
+        onClick={() => {
+          setOpen((o) => !o);
+          // On small screens, bring the picker to the top so the list has room above the action bar and navigation.
+          if (!open && window.matchMedia("(max-width: 639px)").matches) requestAnimationFrame(() => boxRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
+        }}
+        className={cn("flex w-full items-center gap-3 border bg-white px-3 py-2.5 text-left transition-colors", open ? "border-petrol" : "rule hover:border-charcoal/40")}
+      >
+        {cur ? (
+          <>
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-petrol text-[10px] font-semibold tracking-tight text-lime" aria-hidden>{cur.symbol.slice(0, 4)}</span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium text-charcoal">{cur.symbol} <span className="font-normal text-ink-muted">· {cur.name}</span></span>
+              <span className="block text-sm text-ink-muted">Available <span className="font-semibold text-charcoal">{bal(cur)}</span></span>
+            </span>
+          </>
+        ) : (
+          <span className="flex-1 text-ink-muted">Choose a stablecoin</span>
+        )}
+        <ChevronDown className={cn("size-4 shrink-0 text-ink-muted transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div className="mt-1 border rule bg-white shadow-sm">
+          <div className="relative border-b rule">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-muted" />
+            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name or symbol" aria-label="Search stablecoins" className="w-full bg-transparent py-2.5 pl-9 pr-3 text-[15px] outline-none placeholder:text-ink-muted" />
+          </div>
+          <ul role="listbox" aria-label="Stablecoin to send" className="max-h-[min(18rem,calc(100dvh-22rem-env(safe-area-inset-bottom)))] min-h-[7.5rem] overflow-y-auto overscroll-contain py-1 sm:max-h-[18rem]">
+            {shown.map((t) => {
+              const on = t.address === sel;
+              const zero = t.balanceAtomic === "0";
+              return (
+                <li key={t.address} role="option" aria-selected={on}>
+                  <button type="button" onClick={() => { onSelect(t.address); setOpen(false); setQ(""); }} className={cn("flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-ivory", on && "bg-lime/30")}>
+                    <span className="w-14 shrink-0 font-medium text-charcoal">{t.symbol}</span>
+                    <span className="min-w-0 flex-1 truncate text-sm text-ink-muted">{t.name}</span>
+                    <span className={cn("shrink-0 text-right text-sm tabular-nums", zero ? "text-ink-muted" : "font-medium text-charcoal")}>{bal(t)}</span>
+                    {on ? <Check className="size-4 shrink-0 text-petrol" /> : <span className="size-4 shrink-0" />}
+                  </button>
+                </li>
+              );
+            })}
+            {shown.length === 0 && <li className="px-3 py-2 text-sm text-ink-muted">No stablecoin matches “{q}”.</li>}
+          </ul>
+        </div>
+      )}
+      <p className="mt-1.5 text-xs text-ink-muted">Celo network · {tokens.length} stablecoins · balances read live</p>
     </div>
   );
 }
@@ -374,8 +446,8 @@ function short(a: string) {
 
 function Step({ n, title, disabled, children }: { n: number; title: string; disabled?: boolean; children: React.ReactNode }) {
   return (
-    <section className={cn("border-t rule pt-8 pb-8", disabled && "opacity-50")} aria-labelledby={`step-${n}`}>
-      <h2 id={`step-${n}`} className="mb-4 flex items-baseline gap-3 text-lg font-semibold text-petrol">
+    <section className={cn(n === 1 ? "pb-5 sm:pb-7" : "border-t rule py-5 sm:py-7", disabled && "opacity-50")} aria-labelledby={`step-${n}`}>
+      <h2 id={`step-${n}`} className="mb-3 flex items-baseline gap-3 text-base font-semibold text-petrol sm:text-lg">
         <span className="num font-mono text-xs text-teal-700">Step {n}</span>{title}
       </h2>
       {children}
@@ -393,9 +465,9 @@ function AddressBlock({ a }: { a: string }) {
 
 function Row({ k, v, note }: { k: string; v: React.ReactNode; note?: string }) {
   return (
-    <div className="grid gap-1 py-3.5 sm:grid-cols-[11rem_1fr] sm:gap-6">
+    <div className="grid grid-cols-[minmax(0,8.5rem)_1fr] gap-x-4 py-2.5 sm:grid-cols-[11rem_1fr] sm:gap-x-6 sm:py-3">
       <dt className="text-ink-muted">{k}</dt>
-      <dd className="min-w-0 text-charcoal sm:text-right">
+      <dd className="min-w-0 text-right text-charcoal">
         {v}
         {note && <p className="mt-0.5 text-xs text-ink-muted">{note}</p>}
       </dd>

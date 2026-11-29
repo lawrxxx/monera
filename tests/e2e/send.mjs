@@ -33,12 +33,24 @@ await page.getByRole("link", { name: "Send", exact: true }).first().click();
 await page.waitForURL("**/send");
 await page.waitForSelector("text=Choose what to send");
 
-// Step 1: real balances
-await page.waitForSelector('[role="radiogroup"] [role="radio"]', { timeout: 30000 });
-const list = await page.locator('[role="radiogroup"]').innerText();
-check("token list shows name, symbol and live balance", list.includes("USDT") && list.includes("Tether US dollar") && list.includes("0 USDT") && list.includes("cNGN"));
-check("step 2 waits for a token", (await page.locator("#to").isDisabled()));
-await page.locator('[role="radio"]', { hasText: "USDT" }).first().click();
+// Step 1: compact picker with real balances
+await page.waitForSelector('button[aria-haspopup="listbox"]', { timeout: 30000 });
+const picker = page.locator('button[aria-haspopup="listbox"]');
+check("a stablecoin is preselected with its balance shown", /USDT[\s\S]*Available\s*0 USDT/.test(await picker.innerText()), (await picker.innerText()).replace(/\s+/g, " "));
+check("network shown compactly", (await page.locator("section", { hasText: "Choose what to send" }).innerText()).includes("Celo network · 10 stablecoins"));
+await picker.click();
+const opts = page.locator('[role="listbox"] [role="option"]');
+check("all supported stablecoins listed with balances", (await opts.count()) === 10 && (await page.locator('[role="listbox"]').innerText()).includes("0 cNGN"));
+check("selected stablecoin highlighted", (await page.locator('[role="option"][aria-selected="true"]').innerText()).includes("USDT"));
+await page.getByLabel("Search stablecoins").fill("naira");
+check("search filters the list", (await opts.count()) === 1 && (await opts.first().innerText()).includes("cNGN"));
+await opts.first().locator("button").click();
+check("choosing closes the list and shows the choice", (await page.locator('[role="listbox"]').count()) === 0 && (await picker.innerText()).includes("cNGN"));
+await picker.click();
+await page.keyboard.press("Escape");
+check("Escape closes the list", (await page.locator('[role="listbox"]').count()) === 0);
+await picker.click();
+await page.locator('[role="option"]', { hasText: "Tether" }).locator("button").click();
 
 // Step 2: address checks
 const msg = async () => (await page.locator("section", { hasText: "Enter where to send it" }).innerText());
@@ -58,6 +70,7 @@ check("Celo-only warning shown", (await msg()).includes("monera sends on the Cel
 
 // Step 3: amount
 await page.fill("#amount", "5");
+await page.waitForTimeout(300);
 const s3 = await page.locator("section", { hasText: "Enter the amount" }).innerText();
 check("shows available balance", s3.includes("Available: 0 USDT"));
 check("not enough funds message", s3.includes("You don't have enough funds for this transfer and its network fee."));
@@ -83,8 +96,29 @@ const m = await browser.newContext({ ...devices["iPhone 13"] });
 await m.addCookies(await ctx.cookies());
 const mp = await m.newPage();
 await mp.goto(`${BASE}/send`, { waitUntil: "networkidle" });
-await mp.waitForSelector('[role="radiogroup"] [role="radio"]', { timeout: 30000 });
-await mp.locator('[role="radio"]', { hasText: "USDT" }).first().click();
+await mp.waitForSelector('button[aria-haspopup="listbox"]', { timeout: 30000 });
+const s1 = await mp.locator("section", { hasText: "Choose what to send" }).boundingBox();
+check("step 1 is compact on mobile", s1 && s1.height <= 170, `${s1 && Math.round(s1.height)}px tall`);
+const vh = mp.viewportSize().height;
+const navM = await mp.locator('nav[aria-label="Main"].fixed').boundingBox();
+const rv = await mp.getByRole("button", { name: "Review transfer" }).boundingBox();
+check("next action visible without scrolling, above the bottom navigation", rv && navM && rv.y >= 0 && rv.y + rv.height <= navM.y && rv.y < vh, `button ${rv && Math.round(rv.y)}–${rv && Math.round(rv.y + rv.height)}, nav top ${navM && Math.round(navM.y)}`);
+const amountTop = await mp.locator("#amount").boundingBox();
+check("amount field reachable within ~1.5 screens", amountTop && amountTop.y < vh * 1.5, `${amountTop && Math.round(amountTop.y)}px of ${vh}`);
+await mp.screenshot({ path: `${OUT}/m-send-top.png` });
+await mp.locator('button[aria-haspopup="listbox"]').click();
+await mp.waitForTimeout(700);
+const navM2 = await mp.locator('nav[aria-label="Main"].fixed').boundingBox();
+const bar = await mp.getByRole("button", { name: "Review transfer" }).boundingBox();
+const lb = await mp.locator('[role="listbox"]').boundingBox();
+check("open list fits above the action bar and bottom navigation", lb && navM2 && bar && lb.y >= 0 && lb.y + lb.height <= Math.min(navM2.y, bar.y - 8), `list ${lb && Math.round(lb.y)}–${lb && Math.round(lb.y + lb.height)}, action ${bar && Math.round(bar.y)}, nav ${navM2 && Math.round(navM2.y)}`);
+check("open list still shows several stablecoins", lb && lb.height >= 5 * 40, `${lb && Math.round(lb.height)}px`);
+const rowH = await mp.locator('[role="option"]').first().boundingBox();
+check("rows compact but tappable (≥36px)", rowH && rowH.height >= 36 && rowH.height <= 48, `${rowH && Math.round(rowH.height)}px`);
+const fontPx = await mp.locator('[role="option"] span').nth(1).evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
+check("token text not too small (≥14px)", fontPx >= 14, `${fontPx}px`);
+await mp.screenshot({ path: `${OUT}/m-send-picker.png` });
+await mp.keyboard.press("Escape");
 await mp.fill("#to", "0x1111111111111111111111111111111111111111");
 await mp.fill("#amount", "5");
 const overflow = await mp.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -95,7 +129,11 @@ await mp.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
 await mp.waitForTimeout(400);
 const btn = await mp.getByRole("button", { name: "Review transfer" }).boundingBox();
 const nav = await mp.locator('nav[aria-label="Main"].fixed').boundingBox();
-check("review button clear of the bottom navigation", btn && nav && btn.y + btn.height <= nav.y);
+check("review button clear of the bottom navigation at the end of the page", btn && nav && btn.y + btn.height <= nav.y);
+const lastText = await mp.locator("text=small charge paid to the Celo network").boundingBox();
+check("last content not hidden behind the action bar", lastText && btn && lastText.y + lastText.height <= btn.y);
+const pageH = await mp.evaluate(() => document.documentElement.scrollHeight);
+check("whole send form is short on mobile", pageH <= vh * 2.2, `${pageH}px (viewport ${vh}px)`);
 await mp.screenshot({ path: `${OUT}/m-send.png`, fullPage: true });
 for (const p of ["/dashboard", "/receive", "/convert", "/activity"]) {
   await mp.goto(`${BASE}${p}`, { waitUntil: "networkidle" });
