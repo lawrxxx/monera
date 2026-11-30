@@ -5,6 +5,7 @@ import { RequireWallet } from "@/components/wallet/require-wallet";
 import { useWallet } from "@/components/wallet/wallet-provider";
 import type { WalletView } from "@/components/wallet/types";
 import { PageHeader, SectionTitle } from "@/components/shared/page-header";
+import { AgentIdentity } from "@/components/wallet/agent-identity";
 import { CurrencyPicker, savePrefs } from "@/components/conversion/currency-picker";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -85,6 +86,11 @@ function SettingsInner({ v }: { v: WalletView }) {
             <div className="flex justify-between py-3"><dt className="text-ink-muted">Network</dt><dd>Celo</dd></div>
             <div className="flex justify-between py-3"><dt className="text-ink-muted">Created</dt><dd>{v.record ? new Date(v.record.createdAt).toLocaleDateString() : "—"}</dd></div>
           </dl>
+        </section>
+
+        <section>
+          <SectionTitle>Agent identity</SectionTitle>
+          <AgentIdentity wallet={v.wallet} />
         </section>
 
         <section>

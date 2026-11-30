@@ -358,3 +358,28 @@ export function walletSetupCall(): { to: Address; data: Hex; value: string } {
 
 /** Test hook. */
 export const __gatedGet = gatedGet;
+
+/** monera's public ERC-8004 record. Stored onchain by the SDK with the createdWith=altana tag. */
+export const MONERA_AGENT_RECORD = {
+  name: "monera",
+  description: "monera receives USDT on Celo and converts it into local stablecoins through Textile FX, within limits the wallet owner approves.",
+  endpoint: "https://monera-ten.vercel.app",
+};
+
+/** Network fee for the registration, priced by the relay with the exact call the SDK sends. Nothing is signed. */
+export async function quoteAgentIdentity(w: StoredWallet) {
+  const m = await sdk();
+  const file = m.agentIdentityFile(m.CELO, w.address, MONERA_AGENT_RECORD);
+  const call = m.buildErc8004RegisterCall(CELO_CHAIN_ID, m.encodeErc8004AgentUri(file), [m.ALTANA_AGENT_TAG]);
+  return quoteWithPasskey(w, [{ to: call.to, data: call.data!, value: (call.value ?? 0n).toString() }], "0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e");
+}
+
+/**
+ * Register this wallet's ERC-8004 identity, signed by the wallet's own
+ * passkey. The SDK leaves a wallet that already owns an agent as it is
+ * ("already-registered"), so this can't create a second identity.
+ */
+export async function registerAgentIdentity(w: StoredWallet) {
+  const c = await client();
+  return c.registerAgentIdentity({ wallet: { address: w.address }, signer: await adminSigner(w), identity: MONERA_AGENT_RECORD, feeToken: "0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e", chainId: CELO_CHAIN_ID });
+}
