@@ -15,6 +15,7 @@ import { TxLink } from "@/components/shared/explorer-link";
 import { cn } from "@/lib/utils";
 import { checkRecipient, formatAmount, parseAmount } from "@/lib/send/address";
 import type { SendableToken } from "@/lib/send/tokens";
+import { explainFeeShortfall } from "@/lib/altana/fees";
 
 type TokenRow = SendableToken & { balanceAtomic: string | null };
 interface Prepared { token: SendableToken; to: Address; amountAtomic: string; balanceAtomic: string; call: { to: Address; data: Hex; value: string }; warnings: string[] }
@@ -436,8 +437,7 @@ function TokenPicker({ tokens, sel, onSelect }: { tokens: TokenRow[]; sel: Addre
 }
 
 function relayDetail(m: string) {
-  const need = /needs about ([\d.]+) ([\w-]+)/i.exec(m);
-  return need ? `This transfer needs about ${need[1]} ${need[2] === "S-CELO" ? "test CELO" : need[2]} for fees in your wallet.` : "";
+  return explainFeeShortfall(m) ?? "";
 }
 
 function short(a: string) {

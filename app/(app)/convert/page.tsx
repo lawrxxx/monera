@@ -16,17 +16,18 @@ import { useActivity } from "@/components/activity/use-activity";
 import { fmtRate, fmtUnits, timeAgo } from "@/lib/utils";
 import { agentStatus } from "@/components/agent/status";
 import { CONVERSION_LABEL } from "@/components/activity/labels";
+import { explainFeeShortfall, USDT_FEE_TOKEN } from "@/lib/altana/fees";
 
 type Estimate = { status: "preview" | "no_quote" | "error"; buyAmount?: string; takerPays?: string; feeAmount?: string; reason?: string; availableSellAmount?: string; rate: number | null; at: string; error?: string };
 
-/** Relay fee: USD₮ first, CELO if the wallet holds no USD₮ for it. */
-const FEE_TOKENS = ["0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e", "0x0000000000000000000000000000000000000000"] as const;
+/** Network fees for conversions are paid in USDT (Altana's relay pays the gas and is repaid in USD₮). No CELO fallback. */
+const FEE_TOKENS = [USDT_FEE_TOKEN] as const;
 
 /** Turn a wallet/relay error into one plain sentence, keeping Altana's own explanation when it has one. */
 function walletError(x: unknown, lead: string): string {
   const m = x instanceof Error ? x.message : String(x);
-  const need = /needs about ([\d.]+) ([\w-]+)/i.exec(m);
-  if (need) return `${lead} Your wallet needs about ${need[1]} ${need[2]} more for the network fee.`;
+  const fees = explainFeeShortfall(m);
+  if (fees) return `${lead} ${fees}`;
   if (/insufficient|exceeds balance|transfer amount exceeds/i.test(m)) return `${lead} Your wallet doesn't have enough to cover the amount and the network fee. Try a slightly smaller amount.`;
   if (/expired|deadline/i.test(m)) return `${lead} The confirmed rate expired. Get a new rate and try again.`;
   const short = m.split("\n")[0]!.replace(/^Error:\s*/, "").slice(0, 180);
@@ -98,9 +99,10 @@ function ConvertInner({ v }: { v: WalletView }) {
         const b = await import("@/lib/altana/browser");
         const q = await b.quoteWithPasskey(stored, confirmed.calls, FEE_TOKENS);
         if (!live) return;
-        const native = q.feeToken.toLowerCase() === FEE_TOKENS[1];
-        const usdtNeeded = native ? BigInt(confirmed.quote.takerPays) : BigInt(confirmed.quote.takerPays) + q.fee;
-        const fee = `${fmtUnits(q.fee.toString(), native ? 18 : 6, 4)} ${native ? "CELO" : "USDT"}${q.value > 0n ? ` + ${fmtUnits(q.value.toString(), 18, 4)} CELO one-time wallet registration` : ""}`;
+        if (q.feeToken.toLowerCase() !== USDT_FEE_TOKEN.toLowerCase()) throw new Error("The network fee couldn't be set to USDT.");
+        // The fee comes out of the same USDT balance as the conversion, so both must fit.
+        const usdtNeeded = BigInt(confirmed.quote.takerPays) + q.fee;
+        const fee = `${fmtUnits(q.fee.toString(), 6, 4)} USDT${q.value > 0n ? ` + ${fmtUnits(q.value.toString(), 18, 2)} CELO one-time wallet registration (first transaction only; the registration contract only accepts CELO)` : ""}`;
         if (q.feeTokenDeficit > 0n || usdtNeeded > balance)
           setNetFee({ state: "error", text: `You don't have enough for this conversion and its network fee (${fee}). Lower the amount a little and get a new rate.` });
         else setNetFee({ state: "ok", text: fee });
@@ -156,13 +158,11 @@ function ConvertInner({ v }: { v: WalletView }) {
     try {
       const b = await import("@/lib/altana/browser");
       const q = await b.quoteWithPasskey(stored, [b.walletSetupCall()], FEE_TOKENS);
-      const native = q.feeToken.toLowerCase() === FEE_TOKENS[1];
-      const fee = `${fmtUnits(q.fee.toString(), native ? 18 : 6, 4)} ${native ? "CELO" : "USDT"}`;
-      setSetup({ fee: q.value > 0n ? `${fee} + ${fmtUnits(q.value.toString(), 18, 4)} CELO one-time registration` : fee });
+      const fee = `${fmtUnits(q.fee.toString(), 6, 4)} USDT`;
+      setSetup({ fee: q.value > 0n ? `${fee} + ${fmtUnits(q.value.toString(), 18, 2)} CELO one-time registration (the registration contract only accepts CELO)` : fee });
     } catch (x) {
       const m = x instanceof Error ? x.message : String(x);
-      const need = /needs about ([\d.]+) (\w+)/.exec(m);
-      setSetup({ fee: null, error: need ? `You don't have enough funds for the setup and its network fee. It needs about ${need[1]} ${need[2]} in your wallet.` : "We couldn't work out the setup fee right now. Please try again." });
+      setSetup({ fee: null, error: explainFeeShortfall(m) ?? "We couldn't work out the setup fee right now. Please try again." });
     }
   }
 
