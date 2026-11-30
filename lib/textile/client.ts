@@ -157,7 +157,9 @@ export function takerControlTypedData(taker: Address, chainId: number) {
 }
 
 export async function requestFirmQuote(p: SwapParams & { taker: Address }, signProof?: () => Promise<TakerProof>): Promise<FirmQuote> {
-  const body = { chainId: p.chainId, sellToken: p.sellToken, buyToken: p.buyToken, sellAmount: p.sellAmount.toString(), taker: p.taker };
+  // With a partner key Textile can add its own ERC-8021 tag to transactions.swap.data. monera's tag is
+  // added by the Altana SDK on that same call, and indexers read only the last tag, so keep Textile's off.
+  const body = { chainId: p.chainId, sellToken: p.sellToken, buyToken: p.buyToken, sellAmount: p.sellAmount.toString(), taker: p.taker, ...(keyUsable() ? { includeAttribution: false } : {}) };
   try {
     return await call("POST", "/rfq/request", body, firmQuoteSchema);
   } catch (e) {

@@ -21,6 +21,7 @@
   "dependencies": {
     "@altananetwork/sdk": "^1.2.0",
     "@altananetwork/x402-server": "^0.4.0",
+    "@celo/attribution-tags": "^0.7.0",
     "@radix-ui/react-slot": "^1.5.0",
     "@upstash/redis": "^1.41.1",
     "class-variance-authority": "^0.7.1",

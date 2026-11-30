@@ -7,6 +7,7 @@
 import type { Address, Hex } from "viem";
 import type { GrantSessionResult, PasskeyCredential, PasskeySigner, Signer } from "@altananetwork/sdk";
 import type { SerializedPermissions } from "@/types/session";
+import { APP_CODES } from "@/lib/celo/attribution";
 
 /**
  * What this browser keeps about wallets (localStorage). Only PUBLIC data: the
@@ -31,7 +32,7 @@ async function sdk() {
 
 let clientPromise: Promise<import("@altananetwork/sdk").Client> | null = null;
 async function client() {
-  clientPromise ??= sdk().then((m) => m.createClient({ chains: [m.CELO], appCode: "monera", agentIdentity: false }));
+  clientPromise ??= sdk().then((m) => m.createClient({ chains: [m.CELO], appCode: [...APP_CODES], agentIdentity: false }));
   return clientPromise;
 }
 

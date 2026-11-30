@@ -17,11 +17,12 @@ import { bytesToHex, type Address, type Hex, type PublicClient } from "viem";
 import { publicClient } from "@/lib/blockchain/client";
 import { USDT_CELO } from "@/lib/config/chain";
 import type { AgentSessionRecord } from "@/types/session";
+import { APP_CODES } from "@/lib/celo/attribution";
 
 let client: Client | null = null;
 /** Server-side Altana client: Celo only, monera attribution, no automatic ERC-8004 registration. */
 export function altana(): Client {
-  client ??= createClient({ chains: [CELO], appCode: "monera", agentIdentity: false });
+  client ??= createClient({ chains: [CELO], appCode: [...APP_CODES], agentIdentity: false });
   return client;
 }
 
