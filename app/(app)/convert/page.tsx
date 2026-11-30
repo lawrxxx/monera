@@ -19,6 +19,20 @@ import { CONVERSION_LABEL } from "@/components/activity/labels";
 
 type Estimate = { status: "preview" | "no_quote" | "error"; buyAmount?: string; takerPays?: string; feeAmount?: string; reason?: string; availableSellAmount?: string; rate: number | null; at: string; error?: string };
 
+/** Relay fee: USD₮ first, CELO if the wallet holds no USD₮ for it. */
+const FEE_TOKENS = ["0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e", "0x0000000000000000000000000000000000000000"] as const;
+
+/** Turn a wallet/relay error into one plain sentence, keeping Altana's own explanation when it has one. */
+function walletError(x: unknown, lead: string): string {
+  const m = x instanceof Error ? x.message : String(x);
+  const need = /needs about ([\d.]+) ([\w-]+)/i.exec(m);
+  if (need) return `${lead} Your wallet needs about ${need[1]} ${need[2]} more for the network fee.`;
+  if (/insufficient|exceeds balance|transfer amount exceeds/i.test(m)) return `${lead} Your wallet doesn't have enough to cover the amount and the network fee. Try a slightly smaller amount.`;
+  if (/expired|deadline/i.test(m)) return `${lead} The confirmed rate expired. Get a new rate and try again.`;
+  const short = m.split("\n")[0]!.replace(/^Error:\s*/, "").slice(0, 180);
+  return `${lead} Nothing was converted. Details: ${short}`;
+}
+
 /** Plain words for Textile's no_quote reasons. */
 function noQuoteText(reason?: string): string {
   if (reason === "no_makers_online") return "No exchange partners are offering this currency right now.";
@@ -43,6 +57,8 @@ function ConvertInner({ v }: { v: WalletView }) {
   const [confirmed, setConfirmed] = useState<Confirmed | null>(null);
   const [busy, setBusy] = useState<null | "quote" | "proof" | "setup" | "sign" | "verify" | "auto">(null);
   const [setup, setSetup] = useState<null | { fee: string | null; error?: string }>(null);
+  // Network fee for the exact approval + exchange, priced by the Altana relay (which also simulates it). Nothing is signed.
+  const [netFee, setNetFee] = useState<null | { state: "checking" } | { state: "ok"; text: string } | { state: "error"; text: string }>(null);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -72,6 +88,31 @@ function ConvertInner({ v }: { v: WalletView }) {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [confirmed]);
+
+  useEffect(() => {
+    if (!confirmed || !stored) return;
+    let live = true;
+    const t = setTimeout(async () => {
+      setNetFee({ state: "checking" });
+      try {
+        const b = await import("@/lib/altana/browser");
+        const q = await b.quoteWithPasskey(stored, confirmed.calls, FEE_TOKENS);
+        if (!live) return;
+        const native = q.feeToken.toLowerCase() === FEE_TOKENS[1];
+        const usdtNeeded = native ? BigInt(confirmed.quote.takerPays) : BigInt(confirmed.quote.takerPays) + q.fee;
+        const fee = `${fmtUnits(q.fee.toString(), native ? 18 : 6, 4)} ${native ? "CELO" : "USDT"}${q.value > 0n ? ` + ${fmtUnits(q.value.toString(), 18, 4)} CELO one-time wallet registration` : ""}`;
+        if (q.feeTokenDeficit > 0n || usdtNeeded > balance)
+          setNetFee({ state: "error", text: `You don't have enough for this conversion and its network fee (${fee}). Lower the amount a little and get a new rate.` });
+        else setNetFee({ state: "ok", text: fee });
+      } catch (x) {
+        if (live) setNetFee({ state: "error", text: walletError(x, "We couldn't prepare this conversion with your wallet.") });
+      }
+    }, 0);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [confirmed, stored, balance]);
 
   const e = valid ? est : null;
   const hasEstimate = Boolean(e && e.status === "preview" && e.buyAmount && e.rate);
@@ -110,7 +151,6 @@ function ConvertInner({ v }: { v: WalletView }) {
     setConfirmed(j);
   }
 
-  const FEE_TOKENS = ["0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e", "0x0000000000000000000000000000000000000000"] as const;
   async function quoteSetup() {
     if (!stored) return;
     try {
@@ -148,11 +188,12 @@ function ConvertInner({ v }: { v: WalletView }) {
   async function approve() {
     if (!confirmed || !stored || !c) return;
     if (secondsLeft < 5) return setErr("This exchange rate has expired. Get a new one to continue.");
+    if (netFee?.state === "error") return setErr(netFee.text);
     setBusy("sign");
     setErr(null);
     try {
       const b = await import("@/lib/altana/browser");
-      const res = await b.executeWithPasskey(stored, confirmed.calls, "0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e");
+      const res = await b.executeWithPasskey(stored, confirmed.calls, FEE_TOKENS);
       if (res.status === "FAILED" || !res.transactionHash) {
         setDone({ status: "failed", error: res.status === "FAILED" ? "The network rejected the conversion. No money was exchanged." : "We couldn't get a transaction reference. Check Activity before trying again.", spent: confirmed.quote.takerPays, fee: confirmed.quote.feeAmount });
         return;
@@ -165,7 +206,7 @@ function ConvertInner({ v }: { v: WalletView }) {
       await Promise.all([refresh(), reload()]);
     } catch (x) {
       const m = x instanceof Error ? x.message : String(x);
-      setErr(/NotAllowedError|cancel/i.test(m) ? "You cancelled the approval. Nothing was converted." : "The conversion couldn't be sent. Nothing was converted. Please try again.");
+      setErr(/NotAllowedError|cancel|Failed to request credential/i.test(m) ? "The approval was cancelled or your device didn't allow it. Nothing was converted." : walletError(x, "The conversion couldn't be sent. Nothing was converted."));
     } finally {
       setBusy(null);
     }
@@ -205,7 +246,7 @@ function ConvertInner({ v }: { v: WalletView }) {
                 </div>
                 <p id="avail" className="mt-1 text-xs text-ink-muted">
                   Available: <span className="font-mono">{fmtUnits(v.balances.usdtAtomic, 6)}</span> USDT
-                  {balance >= 1_000_000n && !confirmed && <button className="ml-2 text-petrol underline underline-offset-2" onClick={() => setAmount(String(Number(balance) / 1e6))}>Use all</button>}
+                  {balance >= 1_000_000n && !confirmed && <button className="ml-2 text-petrol underline underline-offset-2" onClick={() => setAmount(String(Math.max(0, Math.floor((Number(balance) - 250_000) / 1e4) / 100)))} title="Leaves about 0.25 USDT for the network fee">Use all</button>}
                 </p>
               </div>
               <div className="bg-white p-5">
@@ -258,8 +299,8 @@ function ConvertInner({ v }: { v: WalletView }) {
                   )
                 ) : (
                   <div className="flex flex-wrap gap-3">
-                    <Button size="lg" disabled={busy !== null || secondsLeft < 5} onClick={approve}>
-                      {busy === "sign" ? "Approve on your device…" : busy === "verify" ? "Confirming on Celo…" : `Approve and convert`}
+                    <Button size="lg" disabled={busy !== null || secondsLeft < 5 || netFee?.state !== "ok"} onClick={approve}>
+                      {busy === "sign" ? "Preparing… then confirm on your device" : busy === "verify" ? "Confirming on Celo…" : `Approve and convert`}
                     </Button>
                     <Button size="lg" variant="outline" disabled={busy !== null} onClick={() => setConfirmed(null)}>Cancel</Button>
                     {secondsLeft < 5 && <Button size="lg" variant="outline" onClick={() => getConfirmedRate()}>Get a new rate</Button>}
@@ -278,6 +319,7 @@ function ConvertInner({ v }: { v: WalletView }) {
               {noRateReason && <p className="text-sm text-ink-muted">{noRateReason}</p>}
               {!v.services.manualConversion && st.key === "on" && <p className="text-xs text-ink-muted">monera converts your balance within your limits ({v.prefs.minConvertAmount} to {v.prefs.maxConvertAmount} USDT per conversion).</p>}
               {busy === "proof" && <p className="text-xs text-ink-muted">The exchange asks you to prove you own this wallet. This signature doesn&apos;t move money or give anyone access.</p>}
+              {confirmed && netFee && <p className={netFee.state === "error" ? "text-sm text-danger" : "text-sm text-ink-muted"}>{netFee.state === "checking" ? "Checking the network fee with your wallet…" : netFee.state === "ok" ? <>Network fee: <span className="font-medium text-charcoal">{netFee.text}</span></> : netFee.text}</p>}
               {confirmed && <p className="text-xs text-ink-muted">You&apos;ll confirm with Face ID, your fingerprint or your device PIN. Allowing the exchange to use your USDT and the conversion itself happen together.</p>}
             </div>
             {err && <Notice tone="danger" className="mt-4">{err}</Notice>}

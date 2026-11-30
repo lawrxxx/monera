@@ -173,9 +173,57 @@ export function restoreFromRecord(r: { address: Address; passkeyPublicKey: Hex; 
   return w;
 }
 
+/*
+ * Passkey prompts and user gestures. Browsers (Safari/iOS especially) only
+ * show Face ID / the passkey sheet when navigator.credentials.get() starts
+ * right after a tap. Wallet actions first prepare the transaction with the
+ * Altana relay, which takes seconds, so the original tap has "expired" and
+ * the browser refuses silently (NotAllowedError, no prompt). The SDK lets a
+ * passkey signer use a custom WebAuthn getFn: when the last tap is too old we
+ * hand the request to <PasskeyGate/>, which asks for one more tap and starts
+ * the passkey request inside that tap.
+ */
+let lastGesture = 0;
+if (typeof window !== "undefined") {
+  const mark = () => (lastGesture = performance.now());
+  window.addEventListener("pointerdown", mark, true);
+  window.addEventListener("keydown", mark, true);
+}
+const GESTURE_WINDOW_MS = 800;
+
+export interface PendingPasskey {
+  run: () => void;
+  cancel: () => void;
+}
+type GateListener = (p: PendingPasskey | null) => void;
+const gateListeners = new Set<GateListener>();
+export function onPasskeyGate(fn: GateListener): () => void {
+  gateListeners.add(fn);
+  return () => gateListeners.delete(fn);
+}
+
+function gatedGet(options?: CredentialRequestOptions): Promise<Credential | null> {
+  if (performance.now() - lastGesture < GESTURE_WINDOW_MS || gateListeners.size === 0) return navigator.credentials.get(options);
+  return new Promise((resolve, reject) => {
+    const done = () => gateListeners.forEach((l) => l(null));
+    const pending: PendingPasskey = {
+      // Called synchronously from the click handler, so the browser sees a fresh gesture.
+      run: () => {
+        done();
+        navigator.credentials.get(options).then(resolve, reject);
+      },
+      cancel: () => {
+        done();
+        reject(new DOMException("The approval was cancelled.", "NotAllowedError"));
+      },
+    };
+    gateListeners.forEach((l) => l(pending));
+  });
+}
+
 async function adminSigner(w: StoredWallet): Promise<PasskeySigner> {
   const m = await sdk();
-  return m.signerFromPasskey(w.credential);
+  return m.signerFromPasskey(w.credential, { webAuthn: { getFn: gatedGet as never } });
 }
 
 /** Prove wallet ownership to monera's server with a passkey signature over a one-time challenge. */
@@ -283,3 +331,6 @@ export function walletSetupCall(): { to: Address; data: Hex; value: string } {
   // approve(0xa9AA0a64769cBed4d3B1Ceb4Df01CdE915C235b3, 0) on USD₮
   return { to: "0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e", data: "0x095ea7b3000000000000000000000000a9aa0a64769cbed4d3b1ceb4df01cde915c235b30000000000000000000000000000000000000000000000000000000000000000", value: "0" };
 }
+
+/** Test hook. */
+export const __gatedGet = gatedGet;
