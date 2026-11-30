@@ -13,7 +13,7 @@ export async function GET() {
   if ("response" in a) return a.response;
   try {
     const [record, state, manual] = await Promise.all([wallets.get(a.wallet), walletState(a.wallet), manualAvailable()]);
-    return json({ record, ...state, storage: storageInfo(), services: { verification: merchantConfigured().ok, textilePartnerKey: manual.ok, manualConversion: manual.ok, manualReason: manual.reason ?? null } });
+    return json({ record, ...state, storage: storageInfo(), services: { verification: merchantConfigured().ok, textilePartnerKey: manual.mode === "partner", manualConversion: manual.ok, manualReason: manual.reason ?? null } });
   } catch (e) {
     return serverError(e, "Could not load the wallet.");
   }

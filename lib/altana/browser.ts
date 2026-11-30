@@ -237,7 +237,7 @@ export async function grantSession(w: StoredWallet, p: PreparedSession, onStatus
 }
 
 /** Manual conversion: the user's passkey approves the exact calls monera prepared and checked, as one batched wallet action. */
-export async function executeWithPasskey(w: StoredWallet, calls: { to: Address; data: Hex; value: string }[], feeToken: Address) {
+export async function executeWithPasskey(w: StoredWallet, calls: { to: Address; data: Hex; value: string }[], feeToken: Address | readonly Address[]) {
   const c = await client();
   return c.execute({ wallet: { address: w.address }, signer: await adminSigner(w), calls: calls.map((x) => ({ to: x.to, data: x.data, value: BigInt(x.value) })), feeToken, chainId: CELO_CHAIN_ID });
 }
@@ -258,4 +258,28 @@ export async function relayFeeTokens(): Promise<{ address: Address; symbol: stri
   const m = await sdk();
   const r = await m.feeCurrencies({ network: m.CELO });
   return r.currencies.map((x) => ({ address: x.address as Address, symbol: x.symbol, decimals: x.decimals, isNative: x.isNative }));
+}
+
+/**
+ * Textile's TakerControl proof, signed by the user's passkey as an ERC-1271
+ * signature of their Altana wallet (the SDK's signOrderTypedData wrapping,
+ * with the wallet's super-admin passkey). Proves wallet ownership to Textile;
+ * it moves no money and authorises nothing on-chain.
+ */
+export async function signTakerControl(w: StoredWallet, ch: { taker: Address; chainId: number; nonce: Hex; issuedAt: number }) {
+  if (ch.taker.toLowerCase() !== w.address.toLowerCase() || ch.chainId !== CELO_CHAIN_ID) throw new Error("This confirmation request isn't for your wallet on Celo.");
+  const m = await sdk();
+  const signature = await m.signOrderTypedData({ walletAddress: w.address, signer: await adminSigner(w) } as never, {
+    domain: { name: "Textile Taker Control", version: "1", chainId: ch.chainId },
+    types: { TakerControl: [{ name: "taker", type: "address" }, { name: "chainId", type: "uint256" }, { name: "nonce", type: "bytes32" }, { name: "issuedAt", type: "uint256" }] },
+    primaryType: "TakerControl",
+    message: { taker: w.address, chainId: BigInt(ch.chainId), nonce: ch.nonce, issuedAt: BigInt(ch.issuedAt) },
+  });
+  return { nonce: ch.nonce, issuedAt: ch.issuedAt, signature };
+}
+
+/** A harmless first transaction (USDT approve of 0 to Textile's exchange) that puts the wallet on-chain. */
+export function walletSetupCall(): { to: Address; data: Hex; value: string } {
+  // approve(0xa9AA0a64769cBed4d3B1Ceb4Df01CdE915C235b3, 0) on USD₮
+  return { to: "0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e", data: "0x095ea7b3000000000000000000000000a9aa0a64769cbed4d3b1ceb4df01cde915c235b30000000000000000000000000000000000000000000000000000000000000000", value: "0" };
 }

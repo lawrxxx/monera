@@ -3,7 +3,8 @@ import type { Address, Hex } from "viem";
 import { CELO_CHAIN_ID, USDT_CELO, USDT_DECIMALS } from "@/lib/config/chain";
 import type { Corridor } from "@/types/corridor";
 import { erc20Allowance, erc20Balance, publicClient } from "@/lib/blockchain/client";
-import { textileAuthMode, requestFirmQuote, submitRfq, TextileError } from "@/lib/textile/client";
+import { textileAuthMode, requestFirmQuote, submitRfq, TextileError, type TakerProof } from "@/lib/textile/client";
+import { hasCode } from "@/lib/blockchain/client";
 import { effectiveRate } from "@/lib/textile/rate";
 import { buildPermissions } from "@/lib/altana/permissions";
 import { buildApprovalReset, checkApproval, checkSwap } from "@/lib/agent/validate";
@@ -21,21 +22,22 @@ import { decodeEventLog, erc20Abi } from "viem";
  * action (permission + exchange together), so the permission can never land
  * after the exchange.
  *
- * Needs TEXTILE_API_KEY: without a partner key Textile asks the wallet to
- * sign a proof of control, which a passkey can't produce through the SDK.
+ * Textile access: with a live partner key no proof is needed. Without one
+ * (keyless, or a test/invalid key that monera ignores on mainnet), Textile
+ * asks the taker for a TakerControl proof. The user's passkey signs it as an
+ * ERC-1271 signature of their Altana wallet (super-admin key, valid for any
+ * caller), which Textile verifies on-chain. That needs the wallet to exist
+ * on-chain, i.e. to have made its first transaction.
  */
-export async function manualAvailable(): Promise<{ ok: boolean; reason?: string }> {
-  const mode = await textileAuthMode();
-  if (mode === "partner") return { ok: true };
-  return {
-    ok: false,
-    reason:
-      mode === "test_key"
-        ? "Converting with your own approval needs a live Textile key. The key set up on this site only works on test networks."
-        : mode === "invalid_key"
-          ? "Converting with your own approval needs a valid Textile key. The key set up on this site was rejected."
-          : "Converting with your own approval needs a Textile partner key on this site, which isn't configured yet.",
-  };
+export async function manualAvailable(): Promise<{ ok: boolean; reason?: string; mode: Awaited<ReturnType<typeof textileAuthMode>> }> {
+  return { ok: true, mode: await textileAuthMode() };
+}
+
+export interface ProofChallenge {
+  taker: Address;
+  chainId: number;
+  nonce: Hex;
+  issuedAt: number;
 }
 
 // Same contract scope the automatic assistant gets; reused here only to check targets.
@@ -43,11 +45,9 @@ const SCOPE = buildPermissions(1n, "day");
 
 export type PrepareResult =
   | { ok: true; taskId: string; calls: { to: Address; data: Hex; value: string }[]; quote: { takerPays: string; buyAmount: string; feeAmount: string; rate: number; expiresAt: string } }
-  | { ok: false; status: number; error: string };
+  | { ok: false; status: number; error: string; code?: "proof_required" | "wallet_setup_required"; challenge?: ProofChallenge };
 
-export async function prepareManual(wallet: Address, corridor: Corridor, amount: bigint): Promise<PrepareResult> {
-  const avail = await manualAvailable();
-  if (!avail.ok) return { ok: false, status: 503, error: avail.reason! };
+export async function prepareManual(wallet: Address, corridor: Corridor, amount: bigint, takerProof?: TakerProof): Promise<PrepareResult> {
   if (amount < 1_000_000n) return { ok: false, status: 400, error: "The smallest conversion is 1 USDT." };
   const balance = await erc20Balance(USDT_CELO, wallet).catch(() => null);
   if (balance === null) return { ok: false, status: 503, error: "We couldn't check your balance on the Celo network. Please try again." };
@@ -55,8 +55,16 @@ export async function prepareManual(wallet: Address, corridor: Corridor, amount:
 
   let q;
   try {
-    q = await requestFirmQuote({ chainId: CELO_CHAIN_ID, sellToken: USDT_CELO, buyToken: corridor.tokenAddress, sellAmount: amount, taker: wallet });
+    q = await requestFirmQuote({ chainId: CELO_CHAIN_ID, sellToken: USDT_CELO, buyToken: corridor.tokenAddress, sellAmount: amount, taker: wallet }, takerProof ? async () => takerProof : undefined);
   } catch (e) {
+    if (e instanceof TextileError && e.httpStatus === 401 && e.reason === "proof_of_control_required" && !takerProof) {
+      // Textile verifies the proof against the wallet contract, so the wallet must exist on-chain first.
+      if (!(await hasCode(wallet).catch(() => false)))
+        return { ok: false, status: 409, code: "wallet_setup_required", error: "Your wallet needs a one-time setup on the Celo network before its first conversion. It's a small transaction you approve once." };
+      const nonce = `0x${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex")}` as Hex;
+      return { ok: false, status: 401, code: "proof_required", error: "Confirm that you own this wallet to get a confirmed rate.", challenge: { taker: wallet, chainId: CELO_CHAIN_ID, nonce, issuedAt: Date.now() } };
+    }
+    if (e instanceof TextileError && e.httpStatus === 401 && takerProof) return { ok: false, status: 401, error: "The exchange couldn't verify your wallet confirmation. Nothing was sent. Please try again." };
     if (e instanceof TextileError && e.reason === "insufficient_funds") return { ok: false, status: 400, error: "You don't have enough USDT available for this conversion." };
     return { ok: false, status: 503, error: "We can't get a confirmed exchange rate right now. Your funds are safe. Try again later." };
   }

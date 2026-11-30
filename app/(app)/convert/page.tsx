@@ -41,7 +41,8 @@ function ConvertInner({ v }: { v: WalletView }) {
   const [est, setEst] = useState<Estimate | null>(null);
   const [loading, setLoading] = useState(false);
   const [confirmed, setConfirmed] = useState<Confirmed | null>(null);
-  const [busy, setBusy] = useState<null | "quote" | "sign" | "verify" | "auto">(null);
+  const [busy, setBusy] = useState<null | "quote" | "proof" | "setup" | "sign" | "verify" | "auto">(null);
+  const [setup, setSetup] = useState<null | { fee: string | null; error?: string }>(null);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -77,17 +78,71 @@ function ConvertInner({ v }: { v: WalletView }) {
   const secondsLeft = confirmed ? Math.max(0, Math.floor((Date.parse(confirmed.quote.expiresAt) - now) / 1000)) : 0;
   const floor = v.prefs.rateFloor ? Number(v.prefs.rateFloor) : null;
 
-  async function getConfirmedRate() {
+  async function getConfirmedRate(takerProof?: { nonce: string; issuedAt: number; signature: string }): Promise<void> {
     if (!c) return;
     setBusy("quote");
     setErr(null);
     setDone(null);
-    const r = await fetch("/api/convert/prepare", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ corridorId: c.id, amount }) });
-    const j = await r.json().catch(() => ({}));
+    const r = await fetch("/api/convert/prepare", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ corridorId: c.id, amount, ...(takerProof ? { takerProof } : {}) }) }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    if (r && !r.ok && j.code === "proof_required" && j.challenge && stored && !takerProof) {
+      // Textile asks the wallet to prove ownership (no money moves). The passkey signs it for the wallet.
+      setBusy("proof");
+      try {
+        const b = await import("@/lib/altana/browser");
+        const proof = await b.signTakerControl(stored, j.challenge);
+        return await getConfirmedRate(proof);
+      } catch (x) {
+        setBusy(null);
+        const m = x instanceof Error ? x.message : String(x);
+        return setErr(/NotAllowedError|cancel|abort|Failed to request credential/i.test(m) ? "You cancelled the confirmation. Nothing was converted." : "We couldn't confirm your wallet with the exchange. Nothing was converted. Please try again.");
+      }
+    }
     setBusy(null);
-    if (!r.ok) return setErr(j.error ?? "We can't get a confirmed exchange rate right now. Your funds are safe. Try again later.");
+    if (r && !r.ok && j.code === "wallet_setup_required") {
+      setSetup({ fee: null });
+      void quoteSetup();
+      return;
+    }
+    if (!r || !r.ok) return setErr(j.error ?? "We can't get a confirmed exchange rate right now. Your funds are safe. Try again later.");
+    setSetup(null);
     setNow(Date.now());
     setConfirmed(j);
+  }
+
+  const FEE_TOKENS = ["0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e", "0x0000000000000000000000000000000000000000"] as const;
+  async function quoteSetup() {
+    if (!stored) return;
+    try {
+      const b = await import("@/lib/altana/browser");
+      const q = await b.quoteWithPasskey(stored, [b.walletSetupCall()], FEE_TOKENS);
+      const native = q.feeToken.toLowerCase() === FEE_TOKENS[1];
+      const fee = `${fmtUnits(q.fee.toString(), native ? 18 : 6, 4)} ${native ? "CELO" : "USDT"}`;
+      setSetup({ fee: q.value > 0n ? `${fee} + ${fmtUnits(q.value.toString(), 18, 4)} CELO one-time registration` : fee });
+    } catch (x) {
+      const m = x instanceof Error ? x.message : String(x);
+      const need = /needs about ([\d.]+) (\w+)/.exec(m);
+      setSetup({ fee: null, error: need ? `You don't have enough funds for the setup and its network fee. It needs about ${need[1]} ${need[2]} in your wallet.` : "We couldn't work out the setup fee right now. Please try again." });
+    }
+  }
+
+  async function runSetup() {
+    if (!stored) return;
+    setBusy("setup");
+    setErr(null);
+    try {
+      const b = await import("@/lib/altana/browser");
+      const res = await b.executeWithPasskey(stored, [b.walletSetupCall()], FEE_TOKENS);
+      if (res.status === "FAILED" || !res.transactionHash) throw new Error("setup_failed");
+      setSetup(null);
+      await refresh();
+      setBusy(null);
+      await getConfirmedRate();
+    } catch (x) {
+      setBusy(null);
+      const m = x instanceof Error ? x.message : String(x);
+      setErr(/NotAllowedError|cancel|abort|Failed to request credential/i.test(m) ? "You cancelled the setup. Nothing was changed." : "The wallet setup didn't go through. Nothing was converted. Please try again.");
+    }
   }
 
   async function approve() {
@@ -185,16 +240,29 @@ function ConvertInner({ v }: { v: WalletView }) {
             <div className="mt-6 space-y-3">
               {v.services.manualConversion ? (
                 !confirmed ? (
-                  <Button size="lg" className="w-full sm:w-auto" disabled={Boolean(blockedReason) || Boolean(noRateReason) || loading || !hasEstimate || busy !== null} onClick={getConfirmedRate}>
-                    {busy === "quote" ? "Getting a confirmed rate…" : "Get confirmed rate"}
+                  setup ? (
+                    <div className="border-y rule py-4 text-sm">
+                      <p className="font-medium text-charcoal">One-time wallet setup</p>
+                      <p className="mt-1 text-ink-muted">Before its first conversion, your wallet needs to be set up on the Celo network. You approve it once with your passkey; it doesn&apos;t move your USDT anywhere.</p>
+                      <p className="mt-2">Network fee: <span className="font-medium text-charcoal">{setup.fee ?? (setup.error ? "Unavailable" : "Working it out…")}</span></p>
+                      {setup.error && <p className="mt-2 text-danger">{setup.error}</p>}
+                      <div className="mt-3 flex flex-wrap gap-3">
+                        <Button onClick={runSetup} disabled={busy !== null || !setup.fee}>{busy === "setup" ? "Confirm on your device…" : "Set up wallet"}</Button>
+                        <Button variant="outline" onClick={() => setSetup(null)} disabled={busy !== null}>Cancel</Button>
+                      </div>
+                    </div>
+                  ) : (
+                  <Button size="lg" className="w-full sm:w-auto" disabled={Boolean(blockedReason) || Boolean(noRateReason) || loading || !hasEstimate || busy !== null} onClick={() => getConfirmedRate()}>
+                    {busy === "quote" ? "Getting a confirmed rate…" : busy === "proof" ? "Confirm on your device that this is your wallet…" : "Get confirmed rate"}
                   </Button>
+                  )
                 ) : (
                   <div className="flex flex-wrap gap-3">
                     <Button size="lg" disabled={busy !== null || secondsLeft < 5} onClick={approve}>
                       {busy === "sign" ? "Approve on your device…" : busy === "verify" ? "Confirming on Celo…" : `Approve and convert`}
                     </Button>
                     <Button size="lg" variant="outline" disabled={busy !== null} onClick={() => setConfirmed(null)}>Cancel</Button>
-                    {secondsLeft < 5 && <Button size="lg" variant="outline" onClick={getConfirmedRate}>Get a new rate</Button>}
+                    {secondsLeft < 5 && <Button size="lg" variant="outline" onClick={() => getConfirmedRate()}>Get a new rate</Button>}
                   </div>
                 )
               ) : st.key === "on" ? (
@@ -209,6 +277,7 @@ function ConvertInner({ v }: { v: WalletView }) {
               {blockedReason && valid !== false && <p className="text-sm text-ink-muted">{blockedReason}</p>}
               {noRateReason && <p className="text-sm text-ink-muted">{noRateReason}</p>}
               {!v.services.manualConversion && st.key === "on" && <p className="text-xs text-ink-muted">monera converts your balance within your limits ({v.prefs.minConvertAmount} to {v.prefs.maxConvertAmount} USDT per conversion).</p>}
+              {busy === "proof" && <p className="text-xs text-ink-muted">The exchange asks you to prove you own this wallet. This signature doesn&apos;t move money or give anyone access.</p>}
               {confirmed && <p className="text-xs text-ink-muted">You&apos;ll confirm with Face ID, your fingerprint or your device PIN. Allowing the exchange to use your USDT and the conversion itself happen together.</p>}
             </div>
             {err && <Notice tone="danger" className="mt-4">{err}</Notice>}
