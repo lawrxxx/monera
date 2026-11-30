@@ -79,6 +79,12 @@ export async function recordConversion(
   const existing = list.find((t) => t.swapTx && lc(t.swapTx) === lc(hash)) ?? (hint?.taskId ? list.find((t) => t.id === hint.taskId) ?? (await tasks.get(hint.taskId)) : null);
   const decimals = corridor?.tokenDecimals ?? 18;
   const rate = Number(r.receivedAtomic) / 10 ** decimals / (Number(r.spentAtomic) / 1e6);
+  // Already recorded as settled for this hash (e.g. by the automatic-conversion run, which logs its own
+  // activity and swap record): mark it seen and stop, so the scan never records it a second time.
+  if (existing && lc(existing.wallet) === lc(wallet) && existing.status === "settled" && existing.swapTx && lc(existing.swapTx) === lc(hash)) {
+    await transactions.seen(wallet, `conversion:${lc(hash)}`);
+    return existing;
+  }
   let base: ConversionTask;
   if (existing && lc(existing.wallet) === lc(wallet)) base = existing;
   else {

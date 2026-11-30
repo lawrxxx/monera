@@ -33,10 +33,14 @@ check("shows the current amount from Altana's quote", Boolean(amt), amt?.[1] ?? 
 for (const [n, s] of [["one time, not per conversion", "It is not a fee on every conversion"], ["fund first", "Add the CELO to your wallet first"], ["USDT after", "network fees for conversions are paid in USDT"], ["amount may change", "The exact amount can change"], ["balance shown", "Your CELO: 0.00 CELO"]]) check(`explains: ${n}`, t.includes(s));
 await page.screenshot({ path: `${OUT}/receive.png`, fullPage: true });
 
-for (const p of ["/dashboard", "/convert", "/send"]) {
+await page.goto(`${BASE}/dashboard`, { waitUntil: "networkidle" });
+await page.waitForSelector("text=Activate your wallet (one time)", { timeout: 30000 }).then(() => check("notice on /dashboard", true)).catch(() => check("notice on /dashboard", false));
+for (const p of ["/convert", "/send"]) {
   await page.goto(`${BASE}${p}`, { waitUntil: "networkidle" });
-  await page.waitForSelector("text=Activate your wallet (one time)", { timeout: 30000 }).then(() => check(`notice on ${p}`, true)).catch(() => check(`notice on ${p}`, false));
+  await page.waitForSelector("text=One-time activation:", { timeout: 30000 }).then(() => check(`short notice on ${p}`, true)).catch(() => check(`short notice on ${p}`, false));
 }
+await page.getByText("One-time activation:").click();
+check("short notice expands to the full explanation", await page.getByText("Altana's registration only accepts CELO").isVisible());
 const m = await browser.newContext({ ...devices["iPhone 13"] });
 await m.addCookies(await ctx.cookies());
 const mp = await m.newPage();

@@ -203,7 +203,29 @@ export function onPasskeyGate(fn: GateListener): () => void {
   return () => gateListeners.delete(fn);
 }
 
+/**
+ * Latest moment (epoch ms) the current action may be signed, e.g. a Textile
+ * confirmed rate's expiry. Past it, the passkey prompt is never opened, so a
+ * late approval can't send a swap that will fail on-chain and still cost a fee.
+ */
+let signDeadline: number | null = null;
+export class SignDeadlinePassedError extends Error {
+  constructor() {
+    super("sign_deadline_passed");
+  }
+}
+export async function withSignDeadline<T>(deadlineMs: number, fn: () => Promise<T>): Promise<T> {
+  signDeadline = deadlineMs;
+  try {
+    return await fn();
+  } finally {
+    signDeadline = null;
+  }
+}
+const pastDeadline = () => signDeadline !== null && Date.now() > signDeadline;
+
 function gatedGet(options?: CredentialRequestOptions): Promise<Credential | null> {
+  if (pastDeadline()) return Promise.reject(new SignDeadlinePassedError());
   if (performance.now() - lastGesture < GESTURE_WINDOW_MS || gateListeners.size === 0) return navigator.credentials.get(options);
   return new Promise((resolve, reject) => {
     const done = () => gateListeners.forEach((l) => l(null));
@@ -211,6 +233,7 @@ function gatedGet(options?: CredentialRequestOptions): Promise<Credential | null
       // Called synchronously from the click handler, so the browser sees a fresh gesture.
       run: () => {
         done();
+        if (pastDeadline()) return reject(new SignDeadlinePassedError());
         navigator.credentials.get(options).then(resolve, reject);
       },
       cancel: () => {

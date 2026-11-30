@@ -35,6 +35,12 @@ function walletError(x: unknown, lead: string): string {
   return `${lead} Nothing was converted. Details: ${short}`;
 }
 
+/** True when this error or any error it wraps (ox / SDK wrap the passkey error) matches. */
+function causeMatches(x: unknown, re: RegExp): boolean {
+  for (let e: unknown = x, i = 0; e && i < 6; e = (e as { cause?: unknown }).cause, i++) if (re.test(e instanceof Error ? e.message : String(e))) return true;
+  return false;
+}
+
 /** Plain words for Textile's no_quote reasons. */
 function noQuoteText(reason?: string): string {
   if (reason === "no_makers_online") return "No exchange partners are offering this currency right now.";
@@ -194,7 +200,8 @@ function ConvertInner({ v }: { v: WalletView }) {
     setErr(null);
     try {
       const b = await import("@/lib/altana/browser");
-      const res = await b.executeWithPasskey(stored, confirmed.calls, FEE_TOKENS);
+      // Never sign after the confirmed rate expires (with a few seconds' margin for the network).
+      const res = await b.withSignDeadline(Date.parse(confirmed.quote.expiresAt) - 3_000, () => b.executeWithPasskey(stored, confirmed.calls, FEE_TOKENS));
       if (res.status === "FAILED" || !res.transactionHash) {
         setDone({ status: "failed", error: res.status === "FAILED" ? "The network rejected the conversion. No money was exchanged." : "We couldn't get a transaction reference. Check Activity before trying again.", spent: confirmed.quote.takerPays, fee: confirmed.quote.feeAmount });
         return;
@@ -213,6 +220,10 @@ function ConvertInner({ v }: { v: WalletView }) {
       await Promise.all([refresh(), reload()]);
     } catch (x) {
       const m = x instanceof Error ? x.message : String(x);
+      if (causeMatches(x, /sign_deadline_passed/)) {
+        setConfirmed(null);
+        return setErr("This exchange rate expired before you confirmed, so nothing was sent. Get a new rate to continue.");
+      }
       setErr(/NotAllowedError|cancel|Failed to request credential/i.test(m) ? "The approval was cancelled or your device didn't allow it. Nothing was converted." : walletError(x, "The conversion couldn't be sent. Nothing was converted."));
     } finally {
       setBusy(null);

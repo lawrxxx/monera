@@ -114,7 +114,12 @@ export async function confirmManual(
   hint: { taskId?: string; rfqId?: string; claimToken?: string },
 ): Promise<{ status: "settled" | "failed" | "pending" | "unrecognised"; receivedAtomic?: string; spentAtomic?: string; networkFeeAtomic?: string; error?: string }> {
   const r = await readConversion(wallet, txHash, 45_000);
-  if (r.state === "pending") return { status: "pending" };
+  if (r.state === "pending") {
+    // Keep it visible as "waiting for confirmation" (and checked again later) instead of losing it.
+    const t = hint.taskId ? await tasks.get(hint.taskId) : null;
+    if (t && t.wallet.toLowerCase() === wallet.toLowerCase() && t.status !== "settled") await tasks.put({ ...t, swapTx: txHash, status: "pending_confirmation" });
+    return { status: "pending" };
+  }
   if (r.state === "reverted") {
     if (await transactions.seen(wallet, `conversion-failed:${txHash.toLowerCase()}`))
       await activity.log({ wallet, kind: "conversion_failed", title: "Conversion failed", detail: "The network rejected the transaction. No money was exchanged.", txHash, simulated: false });

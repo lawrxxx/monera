@@ -50,3 +50,24 @@ describe("passkey prompt needs a fresh tap", () => {
     off();
   });
 });
+
+describe("signing deadline (confirmed rate expiry)", () => {
+  it("never opens the passkey prompt after the deadline", async () => {
+    const before = get.mock.calls.length;
+    await expect(b.withSignDeadline(Date.now() - 1, () => b.__gatedGet({ publicKey: {} as never }))).rejects.toThrow("sign_deadline_passed");
+    expect(get.mock.calls.length).toBe(before);
+  });
+  it("refuses at the 'Ready to approve' tap if the rate expired while the sheet was open", async () => {
+    let pending: PendingPasskey | null = null;
+    const off = b.onPasskeyGate((p) => (pending = p));
+    now += 10_000;
+    const deadline = Date.now() + 50;
+    const p = b.withSignDeadline(deadline, () => b.__gatedGet({ publicKey: {} as never }));
+    await new Promise((r) => setTimeout(r, 80));
+    const before = get.mock.calls.length;
+    pending!.run();
+    await expect(p).rejects.toThrow("sign_deadline_passed");
+    expect(get.mock.calls.length).toBe(before);
+    off();
+  });
+});

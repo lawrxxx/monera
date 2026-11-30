@@ -169,7 +169,7 @@ async function reconcilePending(wallet: Address): Promise<RunResult | null> {
       if (st === "confirmed" && corridor) {
         const received = await receivedFromReceipt(t.swapTx, t.buyToken, wallet);
         await tasks.put({ ...t, status: "settled", receivedAtomic: received?.toString(), error: undefined });
-        await activity.log({ wallet, kind: "conversion_executed", title: `Conversion completed: ${fmt(t.quote?.takerPays ?? t.sellAtomic, USDT_DECIMALS)} USDT to ${received !== null ? fmt(received, corridor.tokenDecimals) : "?"} ${corridor.tokenSymbol}`, detail: "Confirmed on the Celo network after a delay.", txHash: t.swapTx, simulated: false });
+        if (await transactions.seen(wallet, `conversion:${t.swapTx.toLowerCase()}`)) await activity.log({ wallet, kind: "conversion_executed", title: `Conversion completed: ${fmt(t.quote?.takerPays ?? t.sellAtomic, USDT_DECIMALS)} USDT to ${received !== null ? fmt(received, corridor.tokenDecimals) : "?"} ${corridor.tokenSymbol}`, detail: "Confirmed on the Celo network after a delay.", txHash: t.swapTx, simulated: false });
         continue;
       }
       if (st === "failed") {
@@ -369,6 +369,7 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
     if (received === null) return failTask(task, "The conversion couldn't be confirmed on the network, so it isn't counted as completed.");
     task.receivedAtomic = received.toString();
     await tasks.put({ ...task, status: "settled" });
+    await transactions.seen(wallet, `conversion:${sr.transactionHash.toLowerCase()}`); // recorded here; the chain scan must not record it again
     await activity.log({ wallet, kind: "conversion_executed", title: `Conversion completed: ${fmt(quote.takerPays, USDT_DECIMALS)} USDT to ${fmt(received, corridor.tokenDecimals)} ${corridor.tokenSymbol}`, detail: `Rate ${rate.toFixed(2)} ${corridor.tokenSymbol} per USDT. Fee ${(Number(quote.feeAmount) / 1e6).toFixed(4)} USDT. Confirmed on Celo.`, txHash: sr.transactionHash, simulated: false });
     await audit.log({ wallet, actor: "agent", action: "conversion", detail: `${quote.takerPays} USDT atomic -> ${received} ${corridor.tokenSymbol} atomic, tx ${sr.transactionHash}` });
     return { outcome: "converted", reason: `Converted ${fmt(quote.takerPays, USDT_DECIMALS)} USDT to ${fmt(received, corridor.tokenDecimals)} ${corridor.tokenSymbol}.`, taskId: task.id };
