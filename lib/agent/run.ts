@@ -8,6 +8,7 @@ import { checkCorridor } from "@/lib/corridors/live";
 import { erc20Allowance, erc20Balance, incomingTransfers, LOG_CHUNK, publicClient, receiptStatus } from "@/lib/blockchain/client";
 import { cancelRfq, requestFirmQuote, rfqStatus, submitRfq, takerControlTypedData, TextileError } from "@/lib/textile/client";
 import { effectiveRate, toAtomic } from "@/lib/textile/rate";
+import { readConversion, recordConversion } from "@/lib/conversion/reconcile";
 import { activity, audit, cursors, newId, preferences, sessions, tasks, transactions, withWalletLock } from "@/lib/store/repo";
 import { evaluateQuote, onNoQuote, planConversion, DEFAULT_MAX_ATTEMPTS, type Decision, type Prefs } from "./decide";
 import { buildApprovalReset, checkApproval, checkSwap } from "./validate";
@@ -68,7 +69,16 @@ export async function scanIncoming(wallet: Address, localToken?: { address: Addr
         if (!(await transactions.seen(wallet, `${l.hash}:${l.logIndex}`))) continue;
         n++;
         const amount = (Number(l.value) / 10 ** t.decimals).toLocaleString("en-US", { maximumFractionDigits: 2 });
-        const fromConversion = t.kind === "incoming_local" && isTextileSettlement(l.from);
+        // Conversion proceeds come from the maker, not from Textile's contract, so read the receipt:
+        // a Textile fill paying this wallet is recorded as a conversion (once per hash), not as a payment.
+        let fromConversion = t.kind === "incoming_local" && isTextileSettlement(l.from);
+        if (t.kind === "incoming_local" && !fromConversion) {
+          const r = await readConversion(wallet, l.hash).catch(() => null);
+          if (r?.state === "confirmed") {
+            fromConversion = true;
+            await recordConversion(wallet, l.hash, r).catch((e) => console.error("[monera] record conversion", e instanceof Error ? e.message : e));
+          }
+        }
         await transactions.put({ id: newId("tx"), wallet, kind: t.kind, status: "confirmed", hash: l.hash, token: t.address, amountAtomic: l.value.toString(), counterparty: l.from, note: fromConversion ? "conversion proceeds" : undefined, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
         if (!fromConversion) {
           await activity.log({ wallet, kind: "funds_received", title: `Payment received: ${amount} ${t.symbol}`, detail: `Confirmed on the Celo network. Sent from ${l.from}.`, txHash: l.hash, simulated: false });

@@ -2,8 +2,8 @@ import "server-only";
 import type { Address, Hex } from "viem";
 import { CELO_CHAIN_ID, USDT_CELO, USDT_DECIMALS } from "@/lib/config/chain";
 import type { Corridor } from "@/types/corridor";
-import { erc20Allowance, erc20Balance, publicClient } from "@/lib/blockchain/client";
-import { textileAuthMode, requestFirmQuote, submitRfq, TextileError, type TakerProof } from "@/lib/textile/client";
+import { erc20Allowance, erc20Balance } from "@/lib/blockchain/client";
+import { textileAuthMode, requestFirmQuote, TextileError, type TakerProof } from "@/lib/textile/client";
 import { hasCode } from "@/lib/blockchain/client";
 import { effectiveRate } from "@/lib/textile/rate";
 import { buildPermissions } from "@/lib/altana/permissions";
@@ -12,7 +12,7 @@ import { evaluateQuote, MIN_QUOTE_TTL_MS } from "@/lib/agent/decide";
 import { prefsView } from "@/lib/agent/run";
 import { activity, newId, preferences, tasks, transactions } from "@/lib/store/repo";
 import type { ConversionTask } from "@/types/transaction";
-import { decodeEventLog, erc20Abi } from "viem";
+import { readConversion, recordConversion } from "./reconcile";
 
 /**
  * Manual conversion: the user converts with their own passkey, no automatic
@@ -44,7 +44,7 @@ export interface ProofChallenge {
 const SCOPE = buildPermissions(1n, "day");
 
 export type PrepareResult =
-  | { ok: true; taskId: string; calls: { to: Address; data: Hex; value: string }[]; quote: { takerPays: string; buyAmount: string; feeAmount: string; rate: number; expiresAt: string } }
+  | { ok: true; taskId: string; rfqId?: string; claimToken?: string; calls: { to: Address; data: Hex; value: string }[]; quote: { takerPays: string; buyAmount: string; feeAmount: string; rate: number; expiresAt: string } }
   | { ok: false; status: number; error: string; code?: "proof_required" | "wallet_setup_required"; challenge?: ProofChallenge };
 
 export async function prepareManual(wallet: Address, corridor: Corridor, amount: bigint, takerProof?: TakerProof): Promise<PrepareResult> {
@@ -101,44 +101,29 @@ export async function prepareManual(wallet: Address, corridor: Corridor, amount:
   };
   await tasks.put(task);
   await activity.log({ wallet, kind: "quote_accepted", title: `Exchange rate confirmed: ${rate.toFixed(2)} ${corridor.tokenSymbol} per USDT`, detail: "Waiting for you to approve the conversion.", simulated: false });
-  return { ok: true, taskId: task.id, calls, quote: { takerPays: quote.takerPays, buyAmount: quote.buyAmount, feeAmount: quote.feeAmount, rate, expiresAt: quote.expiresAt } };
+  return { ok: true, taskId: task.id, rfqId: q.rfqId, claimToken: q.claimToken, calls, quote: { takerPays: quote.takerPays, buyAmount: quote.buyAmount, feeAmount: quote.feeAmount, rate, expiresAt: quote.expiresAt } };
 }
 
-/** After the browser sent the batch: verify it on Celo and record what actually arrived. Idempotent. */
-export async function confirmManual(wallet: Address, taskId: string, txHash: Hex, corridor: Corridor): Promise<{ status: "settled" | "failed" | "pending"; receivedAtomic?: string; error?: string }> {
-  const t = await tasks.get(taskId);
-  if (!t || t.wallet.toLowerCase() !== wallet.toLowerCase()) return { status: "failed", error: "Unknown conversion." };
-  if (t.status === "settled") return { status: "settled", receivedAtomic: t.receivedAtomic };
-  if (t.swapTx && t.swapTx.toLowerCase() !== txHash.toLowerCase()) return { status: "failed", error: "This conversion was already linked to another transaction." };
-  await tasks.put({ ...t, swapTx: txHash, status: "pending_confirmation" });
-  let rc;
-  try {
-    rc = await publicClient().waitForTransactionReceipt({ hash: txHash, timeout: 45_000 });
-  } catch {
-    return { status: "pending" };
-  }
-  if (rc.status !== "success") {
-    await tasks.put({ ...t, swapTx: txHash, status: "failed", error: "The network rejected the conversion. No money was exchanged." });
-    await activity.log({ wallet, kind: "conversion_failed", title: "Conversion failed", detail: "The network rejected the transaction. No money was exchanged.", txHash, simulated: false });
+/**
+ * After the browser sent the batch: the Celo receipt decides. Works on any
+ * server, with or without the task saved at "Get confirmed rate". Idempotent.
+ */
+export async function confirmManual(
+  wallet: Address,
+  txHash: Hex,
+  hint: { taskId?: string; rfqId?: string; claimToken?: string },
+): Promise<{ status: "settled" | "failed" | "pending" | "unrecognised"; receivedAtomic?: string; spentAtomic?: string; networkFeeAtomic?: string; error?: string }> {
+  const r = await readConversion(wallet, txHash, 45_000);
+  if (r.state === "pending") return { status: "pending" };
+  if (r.state === "reverted") {
+    if (await transactions.seen(wallet, `conversion-failed:${txHash.toLowerCase()}`))
+      await activity.log({ wallet, kind: "conversion_failed", title: "Conversion failed", detail: "The network rejected the transaction. No money was exchanged.", txHash, simulated: false });
+    const t = hint.taskId ? await tasks.get(hint.taskId) : null;
+    if (t && t.wallet.toLowerCase() === wallet.toLowerCase()) await tasks.put({ ...t, swapTx: txHash, status: "failed", error: "The network rejected the conversion. No money was exchanged." });
     return { status: "failed", error: "The network rejected the conversion. No money was exchanged." };
   }
-  let received = 0n;
-  for (const log of rc.logs) {
-    if (log.address.toLowerCase() !== corridor.tokenAddress.toLowerCase()) continue;
-    try {
-      const ev = decodeEventLog({ abi: erc20Abi, data: log.data, topics: log.topics });
-      if (ev.eventName === "Transfer" && (ev.args as { to: Address }).to.toLowerCase() === wallet.toLowerCase()) received += (ev.args as { value: bigint }).value;
-    } catch {
-      /* not a Transfer */
-    }
-  }
-  if (received === 0n) {
-    await tasks.put({ ...t, swapTx: txHash, status: "failed", error: `The transaction succeeded but no ${corridor.tokenSymbol} arrived.` });
-    return { status: "failed", error: `The transaction went through but no ${corridor.tokenSymbol} arrived. Please check Celoscan.` };
-  }
-  await tasks.put({ ...t, swapTx: txHash, status: "settled", receivedAtomic: received.toString() });
-  await transactions.put({ id: newId("tx"), wallet, kind: "swap", status: "confirmed", hash: txHash, token: USDT_CELO, amountAtomic: t.quote?.takerPays, simulated: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
-  if (t.rfqId) await submitRfq(t.rfqId, txHash, t.claimToken).catch(() => undefined);
-  await activity.log({ wallet, kind: "conversion_executed", title: `Conversion completed: ${(Number(t.quote?.takerPays ?? t.sellAtomic) / 1e6).toFixed(2)} USDT to ${(Number(received) / 10 ** corridor.tokenDecimals).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${corridor.tokenSymbol}`, detail: "Approved by you and confirmed on Celo.", txHash, simulated: false });
-  return { status: "settled", receivedAtomic: received.toString() };
+  if (r.state === "unrecognised")
+    return { status: "unrecognised", error: "This transaction went through, but it doesn't look like a conversion from your wallet. Check your balances and Activity before trying again." };
+  await recordConversion(wallet, txHash, r, hint);
+  return { status: "settled", receivedAtomic: r.receivedAtomic.toString(), spentAtomic: r.spentAtomic.toString(), networkFeeAtomic: r.networkFeeAtomic.toString() };
 }

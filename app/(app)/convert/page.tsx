@@ -41,8 +41,8 @@ function noQuoteText(reason?: string): string {
   if (reason === "no_restricted_liquidity" || reason === "no_valid_quote") return "No exchange partner can take this amount right now.";
   return "No exchange partner is offering a rate for this amount right now.";
 }
-type Confirmed = { taskId: string; calls: { to: `0x${string}`; data: `0x${string}`; value: string }[]; quote: { takerPays: string; buyAmount: string; feeAmount: string; rate: number; expiresAt: string } };
-type Done = { status: "settled" | "failed" | "pending"; receivedAtomic?: string; error?: string; txHash?: string; spent: string; fee: string };
+type Confirmed = { taskId: string; rfqId?: string; claimToken?: string; calls: { to: `0x${string}`; data: `0x${string}`; value: string }[]; quote: { takerPays: string; buyAmount: string; feeAmount: string; rate: number; expiresAt: string } };
+type Done = { status: "settled" | "failed" | "pending" | "unrecognised"; receivedAtomic?: string; spentAtomic?: string; networkFeeAtomic?: string; error?: string; txHash?: string; spent: string; fee: string };
 
 export default function Convert() {
   return <RequireWallet>{(v) => <ConvertInner v={v} />}</RequireWallet>;
@@ -200,9 +200,15 @@ function ConvertInner({ v }: { v: WalletView }) {
         return;
       }
       setBusy("verify");
-      const r = await fetch("/api/convert/confirm", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ taskId: confirmed.taskId, txHash: res.transactionHash }) });
-      const j = await r.json().catch(() => ({ status: "pending" }));
-      setDone({ ...j, txHash: res.transactionHash, spent: confirmed.quote.takerPays, fee: confirmed.quote.feeAmount });
+      // The Celo receipt decides. Until it's read, the conversion is "waiting for confirmation", never "failed".
+      let j: Omit<Done, "spent" | "fee" | "txHash"> = { status: "pending" };
+      for (let i = 0; i < 4; i++) {
+        const r = await fetch("/api/convert/confirm", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txHash: res.transactionHash, taskId: confirmed.taskId, rfqId: confirmed.rfqId, claimToken: confirmed.claimToken }) }).catch(() => null);
+        const body = r?.ok ? await r.json().catch(() => null) : null;
+        j = body && ["settled", "failed", "pending", "unrecognised"].includes(body.status) ? body : { status: "pending" };
+        if (j.status !== "pending") break;
+      }
+      setDone({ ...j, txHash: res.transactionHash, spent: j.spentAtomic ?? confirmed.quote.takerPays, fee: confirmed.quote.feeAmount });
       setConfirmed(null);
       await Promise.all([refresh(), reload()]);
     } catch (x) {
@@ -373,6 +379,7 @@ function Result({ d, symbol, decimals }: { d: Done; symbol: string; decimals: nu
           <Row k="You received" v={`${fmtUnits(d.receivedAtomic ?? "0", decimals)} ${symbol}`} />
           <Row k="Actual rate" v={`${fmtRate(Number(d.receivedAtomic ?? 0) / 10 ** decimals / (Number(d.spent) / 1e6))} ${symbol} per USDT`} />
           <Row k="Exchange fee" v={`${fmtUnits(d.fee, 6, 4)} USDT (included)`} />
+          {d.networkFeeAtomic && <Row k="Network fee" v={`${fmtUnits(d.networkFeeAtomic, 6, 4)} USDT`} />}
           <Row k="Status" v="Confirmed on Celo" />
           <Row k="Transaction" v={<TxLink hash={d.txHash} label="View on Celoscan" />} />
         </dl>
@@ -380,6 +387,8 @@ function Result({ d, symbol, decimals }: { d: Done; symbol: string; decimals: nu
     );
   if (d.status === "pending")
     return <Notice tone="info" className="mt-6" title="Waiting for confirmation">Your conversion was sent and is waiting for the network to confirm it. Check Activity in a minute. Don&apos;t convert the same money again until it shows up. <TxLink hash={d.txHash} /></Notice>;
+  if (d.status === "unrecognised")
+    return <Notice tone="warn" className="mt-6" title="Couldn't match this transaction">{d.error} {d.txHash && <TxLink hash={d.txHash} />}</Notice>;
   return <Notice tone="danger" className="mt-6" title="Conversion failed">{d.error ?? "No money was exchanged."} {d.txHash && <TxLink hash={d.txHash} />}</Notice>;
 }
 
@@ -393,7 +402,7 @@ function LatestConversion({ data, decimals, symbol }: { data: ReturnType<typeof 
       <Row k="Spent" v={`${fmtUnits(t.quote?.takerPays ?? t.sellAtomic, 6)} USDT`} />
       <Row k={t.status === "settled" ? "Received" : "Expected"} v={t.quote ? `${fmtUnits(t.receivedAtomic ?? t.quote.buyAmount, decimals)} ${symbol}` : "—"} />
       <Row k="Rate" v={t.quote ? fmtRate(t.quote.rate) : "—"} />
-      <Row k="Fee" v={t.quote ? `${fmtUnits(t.quote.feeAmount, 6, 4)} USDT` : "—"} />
+      <Row k="Fee" v={t.quote && t.quote.feeAmount !== "0" ? `${fmtUnits(t.quote.feeAmount, 6, 4)} USDT` : "Included"} />
       <Row k="Transaction" v={<TxLink hash={t.swapTx} />} />
       {t.error && t.status !== "settled" && <div className="py-2.5 text-xs text-ink-muted">{t.error}</div>}
     </dl>
