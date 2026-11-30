@@ -27,6 +27,7 @@ export interface SessionView {
 export interface WalletView {
   record: WalletRecord | null;
   wallet: Address;
+  activation: { activated: boolean | null };
   prefs: ReceivingPreferences;
   prefsStored: boolean;
   corridor: Corridor | null;

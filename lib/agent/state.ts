@@ -1,6 +1,7 @@
 import "server-only";
 import type { Address } from "viem";
-import { erc20Balance, publicClient } from "@/lib/blockchain/client";
+import { erc20Balance, hasCode, publicClient } from "@/lib/blockchain/client";
+import { getKeys } from "@altananetwork/sdk";
 import { USDT_CELO } from "@/lib/config/chain";
 import { getCorridor } from "@/lib/corridors/registry";
 import { preferences, sessions } from "@/lib/store/repo";
@@ -16,14 +17,17 @@ export async function walletState(wallet: Address) {
   const current = await sessions.current(wallet);
   const reconciled = current ? await reconcileSession(current).catch(() => ({ record: current, onChainPresent: null })) : null;
   const record = reconciled?.record ?? null;
-  const [usdt, local, native, authority] = await Promise.all([
+  const [usdt, local, native, authority, activated] = await Promise.all([
     erc20Balance(USDT_CELO, wallet).catch(() => null),
     corridor ? erc20Balance(corridor.tokenAddress, wallet).catch(() => null) : Promise.resolve(null),
     publicClient().getBalance({ address: wallet }).catch(() => null),
     record && record.status === "active" ? remainingAuthority(record) : Promise.resolve(null),
+    walletActivated(wallet),
   ]);
   return {
     wallet,
+    /** Whether the wallet has made its first transaction (Altana's one-time activation). null = couldn't check. */
+    activation: { activated },
     prefs,
     /** False when the server holds no saved preferences (shown values are defaults). */
     prefsStored: Boolean(saved),
@@ -54,4 +58,20 @@ export async function walletState(wallet: Address) {
         }
       : null,
   };
+}
+
+/**
+ * A wallet is "activated" once its first transaction confirmed: that
+ * transaction sets the account code on Celo and registers the passkey as the
+ * wallet's admin key (plus Altana's one-time KeyStore registration, paid in
+ * CELO). Read from the chain; null when the network can't be reached.
+ */
+async function walletActivated(wallet: Address): Promise<boolean | null> {
+  try {
+    if (!(await hasCode(wallet))) return false;
+    const { keys } = await getKeys(publicClient() as never, wallet);
+    return keys.some((k) => k.isSuperAdmin);
+  } catch {
+    return null;
+  }
 }

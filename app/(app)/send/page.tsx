@@ -1,4 +1,5 @@
 "use client";
+import { ActivationNotice } from "@/components/wallet/activation-notice";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckCircle2, ChevronDown, ClipboardPaste, Loader2, Search, XCircle } from "lucide-react";
@@ -296,6 +297,7 @@ function SendFlow({ v }: { v: WalletView }) {
   return (
     <div className="mx-auto max-w-xl">
       <PageHeader eyebrow="Send" title="Send money">Send stablecoins to another wallet on the Celo network. You&apos;ll check everything before it&apos;s sent.</PageHeader>
+      <ActivationNotice v={v} variant="compact" />
 
       <Step n={1} title="Choose what to send">
         {loadErr && <Notice tone="warn">We couldn&apos;t read your balances from the Celo network. <button className="underline" onClick={() => void loadBalances()}>Try again</button></Notice>}

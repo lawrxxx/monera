@@ -1,4 +1,5 @@
 "use client";
+import { ActivationNotice } from "@/components/wallet/activation-notice";
 import Link from "next/link";
 import { AlertTriangle } from "lucide-react";
 import { RequireWallet } from "@/components/wallet/require-wallet";
@@ -67,6 +68,7 @@ export default function Receive() {
                 <p className="text-xs text-ink-muted">Sending from an exchange? Choose &quot;Celo&quot; as the withdrawal network.</p>
               </div>
             </div>
+            <div className="mt-8"><ActivationNotice v={v} /></div>
             <Incoming />
           </>
         );

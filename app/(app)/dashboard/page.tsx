@@ -1,4 +1,5 @@
 "use client";
+import { ActivationNotice } from "@/components/wallet/activation-notice";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ArrowDownToLine, ArrowRight, RefreshCw, Zap } from "lucide-react";
@@ -52,6 +53,7 @@ function DashboardInner({ v }: { v: WalletView }) {
 
   return (
     <div className="space-y-10">
+      {v.activation?.activated === false && <div className="[&>section]:mb-0"><ActivationNotice v={v} /></div>}
       <section aria-label="Your money" className="grid gap-px overflow-hidden border rule bg-charcoal/10 md:grid-cols-2">
         <div className="bg-petrol p-6 text-ivory sm:p-8">
           <p className="text-xs uppercase tracking-[0.14em] text-ivory/60">Your {c?.currencyName ?? "local currency"}</p>

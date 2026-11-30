@@ -1,4 +1,5 @@
 "use client";
+import { ActivationNotice } from "@/components/wallet/activation-notice";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2 } from "lucide-react";
@@ -231,6 +232,7 @@ function ConvertInner({ v }: { v: WalletView }) {
   return (
     <>
       <PageHeader eyebrow="Convert" title="Convert your USDT">Turn your USDT into the local stablecoin you prefer.</PageHeader>
+      <ActivationNotice v={v} variant="compact" />
 
       {!c ? (
         <Notice tone="warn">Choose your preferred currency in <Link className="underline" href="/settings">settings</Link> first.</Notice>
