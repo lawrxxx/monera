@@ -26,10 +26,10 @@ describe("Celo attribution (ERC-8021)", () => {
   });
   it("a conversion batch: the tag goes on the end of Textile's swap call only", () => {
     const approve = { to: USDT, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [REACTOR, 1_000_000n] }), value: 0n } as const;
-    const swap = { to: REACTOR, data: "0x0d7a16c3" + "11".repeat(64), value: 0n } as const;
+    const swap = { to: REACTOR, data: `0x0d7a16c3${"11".repeat(64)}` as Hex, value: 0n } as const;
     const [a, s] = tagCalls([approve, swap], tag, { session: false });
     expect(a!.data).toBe(approve.data);
-    expect(s!.data.startsWith(swap.data)).toBe(true);
+    expect((s!.data ?? "0x").startsWith(swap.data)).toBe(true);
     expect(fromDataSuffix(s!.data as Hex)?.codes).toEqual(codes);
   });
   it("an outgoing transfer is tagged", () => {
