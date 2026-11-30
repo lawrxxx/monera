@@ -12,6 +12,7 @@ import { Notice } from "@/components/shared/notice";
 import { AddressLink, TxLink } from "@/components/shared/explorer-link";
 import { agentStatus } from "@/components/agent/status";
 import { fmtRate, fmtUnits } from "@/lib/utils";
+import { OpenTabNotice } from "@/components/agent/open-tab-notice";
 
 export default function Automatic() {
   return <RequireWallet>{(v) => <Inner v={v} />}</RequireWallet>;
@@ -94,6 +95,16 @@ function OnView({ v }: { v: WalletView }) {
   const [busy, setBusy] = useState<null | "stop" | "pause">(null);
   const [msg, setMsg] = useState<{ tone: "ok" | "danger" | "info"; text: string; hash?: string } | null>(null);
   const x402Left = BigInt(s.x402BudgetAtomic) - BigInt(s.x402SpentAtomic);
+  const [askResume, setAskResume] = useState(false);
+
+  async function togglePause() {
+    setBusy("pause");
+    const r = await fetch("/api/session/pause", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ paused: !s.paused }) });
+    const j = await r.json().catch(() => ({}));
+    setBusy(null);
+    if (!r.ok) setMsg({ tone: "danger", text: j.error ?? "Something went wrong." });
+    await refresh();
+  }
   const c = v.corridor;
 
   async function stop() {
@@ -156,16 +167,10 @@ function OnView({ v }: { v: WalletView }) {
         <div className="border-y rule py-5">
           <p className="font-medium">{s.paused ? "Paused" : "Pause for now"}</p>
           <p className="mt-1 text-sm text-ink-muted">Pausing stops monera from converting but keeps your settings. To remove access completely, use Stop.</p>
-          <Button variant="outline" className="mt-3" disabled={busy !== null} onClick={async () => {
-            setBusy("pause");
-            const r = await fetch("/api/session/pause", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ paused: !s.paused }) });
-            const j = await r.json().catch(() => ({}));
-            setBusy(null);
-            if (!r.ok) setMsg({ tone: "danger", text: j.error ?? "Something went wrong." });
-            await refresh();
-          }}>
+          <Button variant="outline" className="mt-3" disabled={busy !== null} onClick={() => (s.paused && !v.storage.durable ? setAskResume(true) : void togglePause())}>
             {s.paused ? "Resume" : "Pause"}
           </Button>
+          <OpenTabNotice open={askResume} onCancel={() => setAskResume(false)} onContinue={() => { setAskResume(false); void togglePause(); }} />
         </div>
 
         <div className="border-b rule pb-5">

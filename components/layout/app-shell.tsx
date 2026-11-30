@@ -54,14 +54,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
       </header>
 
-      {view && !view.storage.durable && (
-        <div className="border-b border-warn/30 bg-warn/10">
-          <p className="mx-auto max-w-6xl px-4 py-2 text-xs text-warn sm:px-6">
-            Automatic conversion only runs while monera is open, because this site has no permanent server storage connected yet. Your wallet, money and payment history are on Celo, and your preferences are kept in this browser and restored automatically.
-          </p>
-        </div>
-      )}
-
       <main className={cn("mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10", showNav && "pb-28 sm:pb-10")}>{children}</main>
 
       {showNav && (

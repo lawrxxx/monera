@@ -9,6 +9,7 @@ import { PageHeader, SectionTitle } from "@/components/shared/page-header";
 import { Badge } from "@/components/ui/badge";
 import { useCorridors } from "@/components/landing/live-corridors";
 import { fmtRate } from "@/lib/utils";
+import { OpenTabNotice } from "@/components/agent/open-tab-notice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -59,6 +60,7 @@ function Form({ v }: { v: WalletView }) {
   const [prep, setPrep] = useState<PreparedSession | null>(null);
   const [cost, setCost] = useState<{ lines: QuoteLine[]; balances: QuoteLine[] } | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [askOpenTab, setAskOpenTab] = useState(false);
   const duration = DURATIONS.find((d) => d.h === hours)?.label ?? "";
   const { data: live } = useCorridors();
   const estimate = live?.availability.find((a) => a.corridorId === v.prefs.corridorId)?.indicativeRate ?? null;
@@ -142,6 +144,7 @@ function Form({ v }: { v: WalletView }) {
     const expires = new Date(prep.expiry * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
     return (
       <div className="mx-auto max-w-2xl">
+        <OpenTabNotice open={askOpenTab} onCancel={() => setAskOpenTab(false)} onContinue={() => { setAskOpenTab(false); void approve(); }} />
         <PageHeader eyebrow="Review" title="Check before you turn it on">This is exactly what you&apos;re allowing. Nothing changes until you confirm with Face ID, your fingerprint or your device PIN.</PageHeader>
 
         <dl className="divide-y rule border-y rule text-[15px]">
@@ -180,7 +183,7 @@ function Form({ v }: { v: WalletView }) {
         {cost && !fee.ok && <Notice tone="warn" title="Add CELO first" className="mt-4">Send CELO on the Celo network to your wallet address, then come back and review again.</Notice>}
 
         <div className="mt-8 flex flex-col gap-3 sm:flex-row">
-          <Button size="lg" className="w-full sm:w-auto" onClick={approve} disabled={stage === "signing" || stage === "verifying" || !cost || !fee.ok}>
+          <Button size="lg" className="w-full sm:w-auto" onClick={() => (v.storage.durable ? approve() : setAskOpenTab(true))} disabled={stage === "signing" || stage === "verifying" || !cost || !fee.ok}>
             {stage === "signing" ? "Confirm on your device…" : stage === "verifying" ? "Confirming on Celo…" : "Confirm and turn on"}
           </Button>
           <Button size="lg" variant="outline" className="w-full sm:w-auto" disabled={stage === "signing" || stage === "verifying"} onClick={() => { setStage("form"); setPrep(null); setCost(null); }}>Change settings</Button>
