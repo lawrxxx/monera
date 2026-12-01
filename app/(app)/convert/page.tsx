@@ -16,6 +16,7 @@ import { TxLink } from "@/components/shared/explorer-link";
 import { useActivity } from "@/components/activity/use-activity";
 import { fmtRate, fmtUnits, timeAgo } from "@/lib/utils";
 import { agentStatus } from "@/components/agent/status";
+import { sessionCall } from "@/components/agent/session-call";
 import { CONVERSION_LABEL } from "@/components/activity/labels";
 import { explainFeeShortfall, USDT_FEE_TOKEN } from "@/lib/altana/fees";
 
@@ -233,7 +234,7 @@ function ConvertInner({ v }: { v: WalletView }) {
   async function convertWithAssistant() {
     setBusy("auto");
     setErr(null);
-    const r = await fetch("/api/agent/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ trigger: "manual" }) });
+    const r = await sessionCall(v.wallet, "/api/agent/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ trigger: "manual" }) });
     const j = await r.json().catch(() => ({}));
     setBusy(null);
     setErr(null);

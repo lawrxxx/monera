@@ -155,6 +155,8 @@ async function receivedFromReceipt(hash: Hex, token: Address, to: Address): Prom
 export interface RunResult {
   outcome: "locked" | "stopped" | "skipped" | "waiting" | "converted" | "failed" | "rejected" | "pending";
   reason: string;
+  /** Set when this server instance is missing state the browser can restore (non-durable storage). */
+  code?: "session_missing" | "prefs_missing";
   taskId?: string;
 }
 
@@ -219,8 +221,9 @@ async function reconcilePending(wallet: Address): Promise<RunResult | null> {
 async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<RunResult> {
   const saved = await preferences.find(wallet);
   // Never convert on assumed defaults: without the user's saved choice we don't know which currency they want.
-  if (!saved && trigger === "auto") return { outcome: "skipped", reason: "Your conversion preferences aren't saved on monera right now, so automatic conversion is waiting. Open monera to restore them." };
-  const prefs = saved ?? (await preferences.get(wallet));
+  // Never convert on assumed defaults (manual or automatic): without the user's saved limits we don't know what to keep or the maximum.
+  if (!saved) return { outcome: "skipped", code: "prefs_missing", reason: "Your conversion settings aren't loaded on monera right now, so nothing was converted. Please try again." };
+  const prefs = saved;
   const pv = prefsView(prefs);
   const corridor = getCorridor(prefs.corridorId);
   await scanIncoming(wallet, corridor ? { address: corridor.tokenAddress, symbol: corridor.tokenSymbol, decimals: corridor.tokenDecimals } : undefined).catch((e) => console.error("[monera] history scan", e instanceof Error ? e.message : e));
@@ -248,6 +251,7 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
     corridorLive: live?.status === "live" || live?.status === "thin",
     trigger,
   });
+  if (plan.action !== "convert" && plan.code === "session_missing" && !current) return { outcome: "stopped", code: "session_missing", reason: plan.reason };
   if (plan.action !== "convert") {
     if (trigger === "manual" || plan.action === "stop") await logDecision(wallet, plan, "No conversion right now");
     return { outcome: plan.action === "stop" ? "stopped" : plan.action === "wait" ? "waiting" : "skipped", reason: plan.reason };

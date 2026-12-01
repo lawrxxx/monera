@@ -15,7 +15,9 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as { trigger?: string };
   const trigger = body.trigger === "auto" ? "auto" : "manual";
   try {
-    return json(await runAgent(a.wallet, trigger));
+    const out = await runAgent(a.wallet, trigger);
+    // 409 + code lets the browser put back the record this instance lost, then retry once.
+    return json(out, out.code ? { status: 409 } : undefined);
   } catch (e) {
     return serverError(e, "The agent run failed. Check activity for what happened before the error.");
   }

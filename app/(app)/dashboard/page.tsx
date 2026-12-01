@@ -14,6 +14,7 @@ import { Timeline } from "@/components/activity/timeline";
 import { useActivity } from "@/components/activity/use-activity";
 import { fmtUnits, fmtRate, shortAddress } from "@/lib/utils";
 import { agentStatus } from "@/components/agent/status";
+import { sessionCall } from "@/components/agent/session-call";
 
 export default function Dashboard() {
   return <RequireWallet>{(v) => <DashboardInner v={v} />}</RequireWallet>;
@@ -36,12 +37,12 @@ function DashboardInner({ v }: { v: WalletView }) {
     const t = setInterval(async () => {
       if (ticking.current) return;
       ticking.current = true;
-      await fetch("/api/agent/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ trigger: "auto" }) }).catch(() => undefined);
+      await sessionCall(v.wallet, "/api/agent/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ trigger: "auto" }) }).catch(() => undefined);
       ticking.current = false;
       await Promise.all([refresh(), reload()]);
     }, 60_000);
     return () => clearInterval(t);
-  }, [st.key, refresh, reload]);
+  }, [st.key, refresh, reload, v.wallet]);
 
   const next = (() => {
     if (st.key === "expired") return { text: "Automatic conversion has expired. Turn it on again to keep converting new payments.", cta: { href: "/automatic", label: "Turn it on again" } };
@@ -105,7 +106,7 @@ function DashboardInner({ v }: { v: WalletView }) {
                 onClick={async () => {
                   setRunning(true);
                   setResult(null);
-                  const r = await fetch("/api/agent/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ trigger: "manual" }) });
+                  const r = await sessionCall(v.wallet, "/api/agent/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ trigger: "manual" }) });
                   const j = await r.json().catch(() => ({}));
                   setResult(j.reason ?? j.error ?? "Something went wrong. Please try again.");
                   setRunning(false);

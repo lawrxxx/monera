@@ -147,6 +147,11 @@ describe("background conversion never acts on assumed defaults", () => {
     expect(await preferences.find(WALLET)).toBeNull();
     const r = await runAgent(WALLET, "auto");
     expect(r.outcome).toBe("skipped");
-    expect(r.reason).toMatch(/preferences aren't saved/);
+    expect(r.code).toBe("prefs_missing");
+    expect(r.reason).toMatch(/settings aren't loaded/);
+  });
+  it("a manual run also refuses to use defaults (keep 0, max 100)", async () => {
+    const r = await runAgent(WALLET, "manual");
+    expect(r).toMatchObject({ outcome: "skipped", code: "prefs_missing" });
   });
 });
