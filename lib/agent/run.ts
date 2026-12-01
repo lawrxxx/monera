@@ -128,8 +128,8 @@ export async function stillAllowed(r: AgentSessionRecord): Promise<string | null
   return null;
 }
 
-async function executeAgentCall(r: AgentSessionRecord, call: { to: Address; data: Hex; value: bigint }) {
-  return altana().execute({ session: liveSession(r), chainId: CELO_CHAIN_ID, feeToken: USDT_CELO, calls: [call] });
+async function executeAgentCalls(r: AgentSessionRecord, calls: { to: Address; data: Hex; value: bigint }[]) {
+  return altana().execute({ session: liveSession(r), chainId: CELO_CHAIN_ID, feeToken: USDT_CELO, calls });
 }
 
 async function receivedFromReceipt(hash: Hex, token: Address, to: Address): Promise<bigint | null> {
@@ -332,29 +332,6 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
     await activity.log({ wallet, kind: "quote_accepted", title: `Rate confirmed: ${rate.toFixed(2)} ${corridor.tokenSymbol} per USDT`, detail: `${ev.reason} Exchange fee ${(Number(quote.feeAmount) / 1e6).toFixed(4)} USDT, already included.`, simulated: false });
     await tasks.put({ ...task, status: "quoted" });
 
-    // Permission to use USDT (reset to zero first when needed: USDT refuses nonzero -> nonzero).
-    const blocked = await stillAllowed(r);
-    if (blocked) {
-      await cancelRfq(q.rfqId, q.claimToken).catch(() => undefined);
-      await tasks.put({ ...task, status: "rejected", error: blocked });
-      return { outcome: "stopped", reason: blocked, taskId: task.id };
-    }
-    const allowance = await erc20Allowance(USDT_CELO, wallet, spender);
-    if (allowance < BigInt(quote.takerPays)) {
-      await tasks.put({ ...task, status: "approving" });
-      if (allowance > 0n) {
-        const reset = await executeAgentCall(r, buildApprovalReset(USDT_CELO, spender));
-        await transactions.put({ id: newId("tx"), wallet, kind: "approval_reset", status: txStatusOf(reset.status), hash: reset.transactionHash, callsId: reset.callsId, token: USDT_CELO, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
-        if (reset.status !== "CONFIRMED") return failTask(task, reset.status === "PENDING" ? "Still waiting for the network to confirm a permission update. Nothing was exchanged; monera will check again." : "The network rejected a permission update. Nothing was exchanged.");
-      }
-      const a = q.transactions.approval;
-      const ar = await executeAgentCall(r, { to: a.to as Address, data: a.data as Hex, value: 0n });
-      task.approvalTx = ar.transactionHash;
-      await transactions.put({ id: newId("tx"), wallet, kind: "approval", status: txStatusOf(ar.status), hash: ar.transactionHash, callsId: ar.callsId, token: USDT_CELO, amountAtomic: approvalCheck.amount?.toString(), counterparty: spender, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
-      await activity.log({ wallet, kind: "approval_sent", title: ar.status === "CONFIRMED" ? "Allowed the exchange to use your USDT" : "Permission to use USDT not confirmed", detail: `Only the amount needed for this conversion (${fmt(quote.takerPays, USDT_DECIMALS)} USDT).`, txHash: ar.transactionHash, simulated: false });
-      if (ar.status !== "CONFIRMED") return failTask(task, ar.status === "PENDING" ? "The network hasn't confirmed the permission yet. Nothing was exchanged; monera will check again." : "The network rejected the permission. Nothing was exchanged.");
-    }
-
     if (Date.now() >= Date.parse(quote.expiresAt)) {
       await cancelRfq(q.rfqId, q.claimToken).catch(() => undefined);
       await activity.log({ wallet, kind: "quote_rejected", title: "Exchange rate expired", detail: "The rate expired while preparing. Asking for a new one instead of sending late.", simulated: false });
@@ -372,11 +349,34 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
       await activity.log({ wallet, kind: "quote_rejected", title: "Conversion not sent", detail: why, simulated: false });
       return { outcome: "stopped", reason: why, taskId: task.id };
     }
-    await tasks.put({ ...task, status: "swapping" });
+
+    // One wallet action: [reset approval if needed] + approve exactly takerPays + swap.
+    // It must be one batch: an Altana session key's ERC-20 approvals are revoked by the
+    // wallet contract at the end of each execution (observed on mainnet: Approval 2.0 then
+    // Approval 0 in the same tx), so a swap sent separately would find no allowance.
+    // The batch is atomic: if the swap fails, the approval and spend are rolled back too.
+    const allowance = await erc20Allowance(USDT_CELO, wallet, spender);
+    const a = q.transactions.approval;
     const s = q.transactions.swap!;
-    const sr = await executeAgentCall(r, { to: s.to as Address, data: s.data as Hex, value: 0n });
+    const calls: { to: Address; data: Hex; value: bigint }[] = [];
+    if (allowance > 0n && allowance < BigInt(quote.takerPays)) calls.push(buildApprovalReset(USDT_CELO, spender));
+    if (allowance < BigInt(quote.takerPays)) calls.push({ to: a.to as Address, data: a.data as Hex, value: 0n });
+    calls.push({ to: s.to as Address, data: s.data as Hex, value: 0n });
+    await tasks.put({ ...task, status: "swapping" });
+    let sr: Awaited<ReturnType<typeof executeAgentCalls>>;
+    try {
+      sr = await executeAgentCalls(r, calls);
+    } catch (e) {
+      // Refused before inclusion (relay simulation or wallet permission): nothing reached the chain.
+      const m = e instanceof Error ? e.message : String(e);
+      await cancelRfq(q.rfqId, q.claimToken).catch(() => undefined);
+      await tasks.put({ ...task, status: "failed", error: m.slice(0, 500) });
+      await activity.log({ wallet, kind: "conversion_failed", title: "Conversion not sent", detail: `The network refused the conversion before sending it, so nothing moved. (${m.slice(0, 160)})`, simulated: false });
+      return { outcome: "failed", reason: "The network refused this conversion before sending it, so nothing moved.", taskId: task.id };
+    }
+    task.approvalTx = calls.length > 1 ? sr.transactionHash : undefined;
     task.swapTx = sr.transactionHash;
-    await transactions.put({ id: newId("tx"), wallet, kind: "swap", status: txStatusOf(sr.status), hash: sr.transactionHash, callsId: sr.callsId, token: USDT_CELO, amountAtomic: quote.takerPays, counterparty: s.to as Address, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
+    await transactions.put({ id: newId("tx"), wallet, kind: "swap", status: txStatusOf(sr.status), hash: sr.transactionHash, callsId: sr.callsId, token: USDT_CELO, amountAtomic: quote.takerPays, counterparty: s.to as Address, note: calls.length > 1 ? "approval and swap in one wallet action" : undefined, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
     if (sr.transactionHash) await submitRfq(q.rfqId, sr.transactionHash, q.claimToken).catch(() => undefined);
     if (sr.status === "PENDING") {
       // Unknown outcome: never resend. The next run checks the chain first (reconcilePending).
