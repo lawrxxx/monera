@@ -20,6 +20,8 @@ export interface ReceivingPreferences {
   minConvertAmount: string;
   maxConvertAmount: string;
   allowPartial: boolean;
+  /** USD₮ that automatic conversion always leaves in the wallet (fees included). Absent = 0. */
+  keepAmount?: string;
   notifyEmail: boolean;
   updatedAt: string;
 }

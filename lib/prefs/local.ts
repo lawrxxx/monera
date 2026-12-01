@@ -51,8 +51,8 @@ export function saveUi(name: string, value: unknown) {
 
 /** Fields the settings API accepts (it sets `wallet` and `updatedAt` itself). */
 export function prefsBody(p: ReceivingPreferences) {
-  const { corridorId, rateFloor, autoConvert, minConvertAmount, maxConvertAmount, allowPartial, notifyEmail } = p;
-  return { corridorId, rateFloor, autoConvert, minConvertAmount, maxConvertAmount, allowPartial, notifyEmail };
+  const { corridorId, rateFloor, autoConvert, minConvertAmount, maxConvertAmount, allowPartial, notifyEmail, keepAmount } = p;
+  return { corridorId, rateFloor, autoConvert, minConvertAmount, maxConvertAmount, allowPartial, notifyEmail, keepAmount: keepAmount ?? "0" };
 }
 
 /** Public parts of automatic conversion's permission, so the server can re-verify and restore it from Celo. */

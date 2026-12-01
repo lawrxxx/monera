@@ -13,6 +13,7 @@ const body = z.object({
   minConvertAmount: decimal,
   maxConvertAmount: decimal,
   allowPartial: z.boolean(),
+  keepAmount: decimal.optional(),
   notifyEmail: z.boolean(),
 }).refine((b) => Number(b.minConvertAmount) <= Number(b.maxConvertAmount), { message: "minimum must not exceed maximum", path: ["minConvertAmount"] })
   .refine((b) => Number(b.minConvertAmount) >= 1, { message: "Textile's minimum is 1 USD₮", path: ["minConvertAmount"] });

@@ -25,6 +25,7 @@ export function prefsView(p: ReceivingPreferences): Prefs {
     minConvertAtomic: toAtomic(p.minConvertAmount || "1", USDT_DECIMALS),
     maxConvertAtomic: toAtomic(p.maxConvertAmount || "100", USDT_DECIMALS),
     allowPartial: p.allowPartial,
+    keepAtomic: toAtomic(p.keepAmount || "0", USDT_DECIMALS),
     rateFloor: floor !== null && Number.isFinite(floor) && floor > 0 ? floor : null,
   };
 }
@@ -108,6 +109,23 @@ export async function reconcileSession(r: AgentSessionRecord): Promise<{ record:
   }
   await sessions.put(next);
   return { record: next, onChainPresent: s.present };
+}
+
+/** Seconds before expiry after which monera starts nothing new (a conversion takes up to a few minutes). */
+export const EXPIRY_MARGIN_S = 180;
+
+/**
+ * Re-read the stored record right before each on-chain step, so a pause, stop
+ * or expiry that happened while a conversion was being prepared is honoured.
+ * Returns why not, or null when the step may go ahead.
+ */
+export async function stillAllowed(r: AgentSessionRecord): Promise<string | null> {
+  const now = await sessions.get(r.id);
+  if (!now || now.status !== "active") return "Automatic conversion was stopped while preparing. Nothing was sent.";
+  if (now.paused) return "Automatic conversion was paused while preparing. Nothing was sent.";
+  if (now.keyHash !== r.keyHash) return "Automatic conversion's access changed while preparing. Nothing was sent.";
+  if (Math.floor(Date.now() / 1000) >= Math.min(now.expiry, r.expiry) - EXPIRY_MARGIN_S) return "Automatic conversion expires too soon to start a conversion. Nothing was sent.";
+  return null;
 }
 
 async function executeAgentCall(r: AgentSessionRecord, call: { to: Address; data: Hex; value: bigint }) {
@@ -222,7 +240,7 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
 
   const plan = planConversion({
     nowS: Math.floor(Date.now() / 1000),
-    session: record ? { exists: true, status: record.status, paused: record.paused, expiry: record.expiry, onChainPresent } : { exists: false, status: "none", paused: false, expiry: 0, onChainPresent: null },
+    session: record ? { exists: true, status: record.status, paused: record.paused, expiry: record.expiry - EXPIRY_MARGIN_S, onChainPresent } : { exists: false, status: "none", paused: false, expiry: 0, onChainPresent: null },
     prefs: pv,
     balanceAtomic: balance,
     remainingAuthorityAtomic: authority.remaining,
@@ -311,6 +329,12 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
     await tasks.put({ ...task, status: "quoted" });
 
     // Permission to use USDT (reset to zero first when needed: USDT refuses nonzero -> nonzero).
+    const blocked = await stillAllowed(r);
+    if (blocked) {
+      await cancelRfq(q.rfqId, q.claimToken).catch(() => undefined);
+      await tasks.put({ ...task, status: "rejected", error: blocked });
+      return { outcome: "stopped", reason: blocked, taskId: task.id };
+    }
     const allowance = await erc20Allowance(USDT_CELO, wallet, spender);
     if (allowance < BigInt(quote.takerPays)) {
       await tasks.put({ ...task, status: "approving" });
@@ -333,6 +357,17 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
       continue;
     }
 
+    // Last checks before the only step that moves money: still allowed, and the kept balance survives it.
+    const blockedNow = await stillAllowed(r);
+    const balNow = await erc20Balance(USDT_CELO, wallet).catch(() => null);
+    const keepNow = pv.keepAtomic ?? 0n;
+    const why = blockedNow ?? (balNow === null ? "We couldn't re-check your balance just before converting. Nothing was sent." : balNow - BigInt(quote.takerPays) < (keepNow > 0n ? keepNow + 100_000n : 0n) ? "Your balance changed and this conversion would leave less than the amount you keep. Nothing was sent." : null);
+    if (why) {
+      await cancelRfq(q.rfqId, q.claimToken).catch(() => undefined);
+      await tasks.put({ ...task, status: "rejected", error: why });
+      await activity.log({ wallet, kind: "quote_rejected", title: "Conversion not sent", detail: why, simulated: false });
+      return { outcome: "stopped", reason: why, taskId: task.id };
+    }
     await tasks.put({ ...task, status: "swapping" });
     const s = q.transactions.swap!;
     const sr = await executeAgentCall(r, { to: s.to as Address, data: s.data as Hex, value: 0n });
@@ -365,25 +400,4 @@ async function failTask(task: ConversionTask, why: string): Promise<RunResult> {
   await tasks.put({ ...task, status: pendingish ? "pending_confirmation" : "failed", error: why });
   await activity.log({ wallet: task.wallet, kind: "conversion_failed", title: pendingish ? "Waiting for confirmation" : "Conversion failed", detail: why, txHash: task.swapTx ?? task.approvalTx, simulated: false });
   return { outcome: pendingish ? "pending" : "failed", reason: why, taskId: task.id };
-}
-
-/**
- * Prove on-chain enforcement, with monera's own guard deliberately bypassed so
- * the Altana account itself must refuse:
- *  - active session: a call OUTSIDE the allowlist (cNGN.approve, never granted)
- *  - revoked session: a call that WAS allowed (USD₮.approve(reactor, 0)) —
- *    the key itself is gone, so even an in-scope call fails.
- * Both calls approve 0, so nothing could move even if one were accepted.
- */
-export async function enforcementTest(r: AgentSessionRecord): Promise<{ rejected: boolean; detail: string; hash?: Hex; mode: "unauthorised_target" | "after_revoke" }> {
-  const mode = r.status === "revoked" ? "after_revoke" : "unauthorised_target";
-  const target = (mode === "after_revoke" ? USDT_CELO : "0xF6829D7393dAe24509eb1E52eE8e572e2E271a4f") as Address;
-  const data = ("0x095ea7b3" + TEXTILE_CELO.limitOrderReactor.slice(2).toLowerCase().padStart(64, "0") + "0".repeat(64)) as Hex;
-  try {
-    const res = await executeAgentCall(r, { to: target, data, value: 0n });
-    const rejected = res.status !== "CONFIRMED";
-    return { mode, rejected, detail: rejected ? `Relay/account refused the call (status ${res.status}${res.statusCode ? `, code ${res.statusCode}` : ""}).` : "UNEXPECTED: the call was accepted.", hash: res.transactionHash };
-  } catch (e) {
-    return { mode, rejected: true, detail: `Refused before inclusion: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}` };
-  }
 }

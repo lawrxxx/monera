@@ -8,6 +8,7 @@ import { preferences, sessions } from "@/lib/store/repo";
 import { remainingAuthority } from "@/lib/altana/server";
 import { reconcileSession } from "./run";
 import { AGENT_ALLOWED_TARGETS } from "@/lib/altana/permissions";
+import { automationState } from "./automation";
 
 /** Everything the dashboard needs about one wallet, read live from Celo where it matters. */
 export async function walletState(wallet: Address) {
@@ -55,6 +56,8 @@ export async function walletState(wallet: Address) {
           lastVerifiedAt: record.lastVerifiedAt ?? null,
           authority: authority ? { limit: authority.limit.toString(), spent: authority.spent.toString(), remaining: authority.remaining.toString(), readable: authority.readable } : null,
           allowedTargets: AGENT_ALLOWED_TARGETS,
+          /** The single status every screen shows, from the same gate the conversion engine uses. */
+          automation: automationState({ exists: true, status: record.status, paused: record.paused, expiry: record.expiry, onChainPresent: reconciled?.onChainPresent ?? null }, Math.floor(Date.now() / 1000)),
         }
       : null,
   };

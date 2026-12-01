@@ -36,6 +36,7 @@ export function defaultPreferences(wallet: Address): ReceivingPreferences {
     minConvertAmount: "1",
     maxConvertAmount: "100",
     allowPartial: true,
+    keepAmount: "0",
     notifyEmail: false,
     updatedAt: now(),
   };

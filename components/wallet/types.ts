@@ -22,6 +22,7 @@ export interface SessionView {
   lastVerifiedAt: string | null;
   authority: { limit: string; spent: string; remaining: string; readable: boolean } | null;
   allowedTargets: { to: Address; signature?: string; label: string }[];
+  automation: { state: "off" | "active" | "paused" | "expired" | "stopped" | "checking" | "attention"; canConvert: boolean; hasAccess: boolean; reason: string };
 }
 
 export interface WalletView {

@@ -18,6 +18,8 @@ import { Notice } from "@/components/shared/notice";
 import { savePrefs } from "@/components/conversion/currency-picker";
 import { agentStatus } from "@/components/agent/status";
 import type { PreparedSession } from "@/lib/altana/browser";
+import { fmtAtomic, summarizeGrantQuote, type GrantQuoteLike } from "@/lib/altana/grant-fee";
+import { USDT_FEE_TOKEN } from "@/lib/altana/fees";
 
 const DURATIONS = [
   { h: 24, label: "1 day" },
@@ -25,7 +27,6 @@ const DURATIONS = [
   { h: 24 * 30, label: "30 days" },
 ];
 
-interface QuoteLine { feeToken?: string; token?: string; symbol?: string; decimals?: number; needed?: string; balance?: string; sufficient?: boolean; reason?: string }
 
 export default function Limits() {
   return <RequireWallet>{(v) => <Inner v={v} />}</RequireWallet>;
@@ -55,10 +56,10 @@ function Form({ v }: { v: WalletView }) {
   const [min, setMin] = useState(v.prefs.minConvertAmount);
   const [max, setMax] = useState(v.prefs.maxConvertAmount);
   const [partial, setPartial] = useState(v.prefs.allowPartial);
-  const budget = "0"; // paid x402 checks aren't part of automatic conversion
+  const [keep, setKeep] = useState(v.prefs.keepAmount && v.prefs.keepAmount !== "0" ? v.prefs.keepAmount : "1");
   const [stage, setStage] = useState<"form" | "review" | "signing" | "verifying">("form");
   const [prep, setPrep] = useState<PreparedSession | null>(null);
-  const [cost, setCost] = useState<{ lines: QuoteLine[]; balances: QuoteLine[] } | null>(null);
+  const [cost, setCost] = useState<GrantQuoteLike | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [askOpenTab, setAskOpenTab] = useState(false);
   const duration = DURATIONS.find((d) => d.h === hours)?.label ?? "";
@@ -69,14 +70,14 @@ function Form({ v }: { v: WalletView }) {
 
   async function review() {
     setErr(null);
-    const problem = checkInputs({ floor, min, max, cap, budget: "0" });
+    const problem = checkInputs({ floor, min, max, cap, keep });
     if (problem) return setErr(problem);
     try {
-      await savePrefs({ corridorId: v.prefs.corridorId, rateFloor: floor.trim(), autoConvert: true, minConvertAmount: min, maxConvertAmount: max, allowPartial: partial, notifyEmail: v.prefs.notifyEmail });
+      await savePrefs({ corridorId: v.prefs.corridorId, rateFloor: floor.trim(), autoConvert: true, minConvertAmount: min, maxConvertAmount: max, allowPartial: partial, keepAmount: keep, notifyEmail: v.prefs.notifyEmail });
     } catch (e) {
       return setErr(e instanceof Error ? e.message : String(e));
     }
-    const r = await fetch("/api/session/prepare", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spendCap: cap, period, durationHours: hours, x402Budget: budget || "0" }) });
+    const r = await fetch("/api/session/prepare", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spendCap: cap, period, durationHours: hours, x402Budget: "0" }) });
     const j = await r.json();
     if (!r.ok) return setErr(j.issues ? "Please check the amounts you entered." : j.error);
     setPrep(j);
@@ -131,14 +132,7 @@ function Form({ v }: { v: WalletView }) {
     }
   }
 
-  const fee = (() => {
-    const l = cost?.lines[0];
-    const reason = cost?.lines.find((x) => x.reason)?.reason;
-    const bal = cost?.balances[0];
-    const fmt = (a?: string, d?: number) => (a && d !== undefined ? (Number(a) / 10 ** d).toLocaleString("en-US", { maximumFractionDigits: 4 }) : "—");
-    const total = reason?.match(/needs about ([\d.]+) (\w+)/);
-    return { amount: total ? `${Number(total[1]).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${total[2]}` : l ? `${fmt(l.needed, bal?.decimals)} ${bal?.symbol ?? ""}` : "—", balance: bal ? `${fmt(bal.balance, bal.decimals)} ${bal.symbol}` : "—", ok: cost ? cost.balances.every((b) => b.sufficient) : false };
-  })();
+  const fee = cost ? summarizeGrantQuote(cost, USDT_FEE_TOKEN) : null;
 
   if (stage !== "form" && prep) {
     const expires = new Date(prep.expiry * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -151,6 +145,7 @@ function Form({ v }: { v: WalletView }) {
           <Row k="You receive" v="USDT on the Celo network" />
           <Row k="monera converts it into" v={currency} />
           <Row k="The lowest exchange rate you'll accept" v={floor ? `${fmtRate(Number(floor))} ${sym} per 1 USDT` : "Any confirmed rate"} note={floor ? "If the confirmed rate is lower, monera waits." : undefined} />
+          <Row k="Always keep in your wallet" v={`${keep} USDT`} note="Plus a little for network fees." />
           <Row k="Only converts when you have at least" v={`${min} USDT`} />
           <Row k="The most it converts at once" v={`${max} USDT`} />
           <Row k="Partial conversions" v={partial ? "Allowed" : "Not allowed"} note={partial ? "If only part can be exchanged, that part is converted now and the rest later." : "monera waits until the full amount can be exchanged."} />
@@ -173,16 +168,21 @@ function Form({ v }: { v: WalletView }) {
           </div>
         </div>
 
-        <div className="mt-8 border-y rule py-4 text-sm">
-          <p className="text-xs uppercase tracking-[0.14em] text-ink-muted">One-time setup fee</p>
-          <div className="mt-2 flex justify-between gap-4"><span className="text-ink-muted">Fee</span><span className="font-mono">{cost ? fee.amount : err ? "Unavailable" : "Checking…"}</span></div>
-          <div className="mt-1 flex justify-between gap-4"><span className="text-ink-muted">You have</span><span className={`font-mono ${cost && !fee.ok ? "text-danger" : ""}`}>{fee.balance}</span></div>
-          <p className="mt-2 text-xs text-ink-muted">Paid in CELO, the Celo network&apos;s own currency, to record monera&apos;s limited access on the network.</p>
-        </div>
-        {cost && !fee.ok && <Notice tone="warn" title="Add CELO first" className="mt-4">Send CELO on the Celo network to your wallet address, then come back and review again.</Notice>}
+        <section aria-labelledby="fees" className="mt-8 border-y rule py-4 text-sm">
+          <h2 id="fees" className="text-xs uppercase tracking-[0.14em] text-ink-muted">Fees to turn this on</h2>
+          <dl className="mt-2 divide-y rule">
+            <div className="flex justify-between gap-4 py-2"><dt className="text-ink-muted">One-time wallet registration<span className="block text-xs">Altana&apos;s registration, paid once per wallet, only in CELO.</span></dt><dd className="font-mono" data-testid="registration-fee">{fee ? (fee.registrationWei > 0n ? `${fmtAtomic(fee.registrationWei, 18, 2)} CELO` : "None — already registered") : err ? "Unavailable" : "Checking…"}</dd></div>
+            <div className="flex justify-between gap-4 py-2"><dt className="text-ink-muted">Network fee for this approval</dt><dd className="font-mono" data-testid="network-fee">{fee ? (fee.networkFeeUsdtAtomic !== null ? `${fmtAtomic(fee.networkFeeUsdtAtomic, 6)} USDT` : "Not quoted") : err ? "Unavailable" : "Checking…"}</dd></div>
+            {fee?.needs.map((n) => (
+              <div key={n.symbol} className="flex justify-between gap-4 py-2"><dt className="text-ink-muted">Your {n.symbol}</dt><dd className={`font-mono ${n.sufficient ? "" : "text-danger"}`}>{fmtAtomic(n.balance, n.decimals, 2)} {n.symbol}{n.sufficient ? "" : ` (needs ${fmtAtomic(n.needed, n.decimals, 2)})`}</dd></div>
+            ))}
+          </dl>
+          <p className="mt-2 text-xs text-ink-muted">Separate from conversion fees: each conversion&apos;s exchange fee is included in its confirmed rate, and its network fee (a few cents) is paid in USDT. We don&apos;t show a USDT value for CELO because monera has no reliable CELO price source.</p>
+        </section>
+        {fee && !fee.ok && <Notice tone="warn" title="Add funds first" className="mt-4">{fee.needs.filter((n) => !n.sufficient).map((n) => `${n.symbol}: you need ${fmtAtomic(n.needed, n.decimals, 2)}, you have ${fmtAtomic(n.balance, n.decimals, 2)}.`).join(" ")} Send it on the Celo network to your wallet address, then review again.</Notice>}
 
         <div className="mt-8 flex flex-col gap-3 sm:flex-row">
-          <Button size="lg" className="w-full sm:w-auto" onClick={() => (v.storage.durable ? approve() : setAskOpenTab(true))} disabled={stage === "signing" || stage === "verifying" || !cost || !fee.ok}>
+          <Button size="lg" className="w-full sm:w-auto" onClick={() => (v.storage.durable ? approve() : setAskOpenTab(true))} disabled={stage === "signing" || stage === "verifying" || !fee || !fee.ok}>
             {stage === "signing" ? "Confirm on your device…" : stage === "verifying" ? "Confirming on Celo…" : "Confirm and turn on"}
           </Button>
           <Button size="lg" variant="outline" className="w-full sm:w-auto" disabled={stage === "signing" || stage === "verifying"} onClick={() => { setStage("form"); setPrep(null); setCost(null); }}>Change settings</Button>
@@ -216,6 +216,9 @@ function Form({ v }: { v: WalletView }) {
         <h2 id="when" className="text-lg font-semibold text-petrol">When monera converts</h2>
         <Field id="floor" label="The lowest exchange rate you'll accept" help="If the confirmed rate is lower than this, monera waits and checks again later. Leave it empty to accept any confirmed rate." unit={`${sym} per 1 USDT`}>
           <Input id="floor" inputMode="decimal" placeholder="No minimum" value={floor} onChange={(e) => setFloor(e.target.value.trim())} />
+        </Field>
+        <Field id="keep" label="Always keep this much USDT in your wallet" help="monera never converts this part, and also leaves a little for network fees. Use 0 to convert everything." unit="USDT">
+          <Input id="keep" inputMode="decimal" value={keep} onChange={(e) => setKeep(e.target.value.trim())} />
         </Field>
         <Field id="min" label="Only convert when you have at least this amount" help="Smaller balances wait until more USDT arrives. The exchange can't convert less than 1 USDT." unit="USDT" extra={approx(min)}>
           <Input id="min" inputMode="decimal" value={min} onChange={(e) => setMin(e.target.value.trim())} />
@@ -268,7 +271,7 @@ function Form({ v }: { v: WalletView }) {
 }
 
 /** Plain checks before calling the server, so mistakes are explained in words. The server still enforces its own rules. */
-function checkInputs(i: { floor: string; min: string; max: string; cap: string; budget: string }): string | null {
+function checkInputs(i: { floor: string; min: string; max: string; cap: string; keep: string }): string | null {
   const num = (x: string) => (/^\d+(\.\d+)?$/.test(x) ? Number(x) : NaN);
   if (i.floor && !(num(i.floor) > 0)) return "The lowest exchange rate must be a number, like 1400, or left empty.";
   if (!(num(i.min) >= 1)) return "The minimum amount must be at least 1 USDT.";
@@ -276,7 +279,7 @@ function checkInputs(i: { floor: string; min: string; max: string; cap: string; 
   if (num(i.min) > num(i.max)) return "The minimum amount can't be more than the most monera converts at once.";
   if (!(num(i.cap) >= 1)) return "Your wallet's total limit must be at least 1 USDT.";
   if (num(i.min) > num(i.cap)) return "Your wallet's total limit is below your minimum amount, so monera could never convert. Raise the total limit or lower the minimum.";
-  if (i.budget && !(num(i.budget) >= 0)) return "The extra checks budget must be a number of USDT, or 0.";
+  if (!(num(i.keep) >= 0)) return "The amount to keep must be a number of USDT, or 0.";
   return null;
 }
 

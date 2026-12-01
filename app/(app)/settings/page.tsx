@@ -54,10 +54,15 @@ function SettingsInner({ v }: { v: WalletView }) {
                 <Input id="max" className="mt-1.5" inputMode="decimal" value={p.maxConvertAmount} onChange={(e) => setP({ ...p, maxConvertAmount: e.target.value.trim() })} />
               </div>
             </div>
+            <div>
+              <Label htmlFor="keep">Always keep in your wallet (USDT)</Label>
+              <Input id="keep" className="mt-1.5" inputMode="decimal" value={p.keepAmount ?? "0"} onChange={(e) => setP({ ...p, keepAmount: e.target.value.trim() })} />
+              <p className="mt-1.5 text-xs text-ink-muted">Automatic conversion never converts this part, and leaves a little more for network fees.</p>
+            </div>
             <Toggle label="Allow partial conversions" help="If only part of your balance can be exchanged right now, convert that part and the rest later." checked={p.allowPartial} onChange={(x) => setP({ ...p, allowPartial: x })} />
             <Button disabled={saving} onClick={async () => {
               setSaving(true); setMsg(null);
-              try { await savePrefs({ corridorId: p.corridorId, rateFloor: p.rateFloor, autoConvert: p.autoConvert, minConvertAmount: p.minConvertAmount, maxConvertAmount: p.maxConvertAmount, allowPartial: p.allowPartial, notifyEmail: p.notifyEmail }); await refresh(); setMsg({ ok: true, text: "Preferences saved." }); }
+              try { await savePrefs({ corridorId: p.corridorId, rateFloor: p.rateFloor, autoConvert: p.autoConvert, minConvertAmount: p.minConvertAmount, maxConvertAmount: p.maxConvertAmount, allowPartial: p.allowPartial, keepAmount: p.keepAmount, notifyEmail: p.notifyEmail }); await refresh(); setMsg({ ok: true, text: "Preferences saved." }); }
               catch (e) { setMsg({ ok: false, text: friendly(e instanceof Error ? e.message : String(e)) }); }
               finally { setSaving(false); }
             }}>{saving ? "Saving…" : "Save preferences"}</Button>

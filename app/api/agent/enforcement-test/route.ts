@@ -1,24 +1,27 @@
 import { rateLimit } from "@/lib/security/ratelimit";
 import { requireWallet } from "@/lib/security/auth";
-import { enforcementTest } from "@/lib/agent/run";
-import { activity, newId, sessions, transactions, withWalletLock } from "@/lib/store/repo";
+import { readRestrictions } from "@/lib/altana/verify";
+import { activity, sessions } from "@/lib/store/repo";
 import { json, serverError } from "@/lib/validation/http";
 
-export const maxDuration = 120;
-
+/**
+ * Safety check: ask the wallet contract itself, with read-only calls, what
+ * monera's session key may do. Nothing is signed or sent and no fee is paid.
+ * Works whether automatic conversion is on, paused, expired or stopped.
+ */
 export async function POST(req: Request) {
-  const limited = await rateLimit(req, "enforcement", 4, 60);
+  const limited = await rateLimit(req, "enforcement", 6, 60);
   if (limited) return limited;
   const a = await requireWallet();
   if ("response" in a) return a.response;
   try {
     const r = await sessions.current(a.wallet);
-    if (!r || (r.status !== "active" && r.status !== "revoked")) return json({ error: "Turn on automatic conversion first." }, { status: 409 });
-    const out = await withWalletLock(a.wallet, 120, () => enforcementTest(r));
-    if (out === "locked") return json({ error: "monera is busy. Try again in a moment." }, { status: 409 });
-    await transactions.put({ id: newId("tx"), wallet: a.wallet, kind: "enforcement_test", status: out.rejected ? "rejected" : "confirmed", hash: out.hash, note: out.detail, simulated: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
-    await activity.log({ wallet: a.wallet, kind: "enforcement_rejected", title: out.rejected ? "Safety test passed: blocked action refused" : "Safety test FAILED: action was not refused", detail: `${out.mode === "after_revoke" ? "After revocation, the agent tried USD₮.approve — a call its old permission allowed" : "The agent tried cNGN.approve — a contract outside its allowlist"} — with monera's own checks bypassed. ${out.detail}`, txHash: out.hash, simulated: false });
-    return json(out);
+    if (!r || !r.keyHash) return json({ error: "There's no automatic-conversion access to check on this wallet.", code: "session_missing" }, { status: 409 });
+    const report = await readRestrictions(r);
+    if (report.verdict !== "unreadable" && new URL(req.url).searchParams.get("log") === "1") {
+      await activity.log({ wallet: a.wallet, kind: "enforcement_rejected", title: report.verdict === "verified" ? "Safety check passed" : report.verdict === "revoked" ? "Safety check: monera's access is removed" : "Safety check found a problem", detail: report.checks.map((c) => `${c.result === "pass" ? "✓" : c.result === "fail" ? "✗" : "?"} ${c.label}`).join(" · ") + " (read from your wallet on Celo; nothing was sent)", simulated: false });
+    }
+    return json(report);
   } catch (e) {
     return serverError(e);
   }

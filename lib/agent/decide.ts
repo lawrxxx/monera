@@ -58,6 +58,8 @@ export interface Prefs {
   minConvertAtomic: bigint;
   maxConvertAtomic: bigint;
   allowPartial: boolean;
+  /** USD₮ always left in the wallet after a conversion and its network fees. */
+  keepAtomic?: bigint;
   rateFloor: number | null; // local units per 1 USD₮
 }
 
@@ -95,14 +97,20 @@ export function planConversion(i: PlanInput): Decision {
 
   const minimum = i.prefs.minConvertAtomic > TEXTILE_MIN_SELL_ATOMIC ? i.prefs.minConvertAtomic : TEXTILE_MIN_SELL_ATOMIC;
   if (i.balanceAtomic < minimum) return { action: "skip", code: "below_minimum", reason: `You have ${usd(i.balanceAtomic)}, which is below your minimum of ${usd(minimum)}. Nothing to convert yet.` };
+  const keep = i.prefs.keepAtomic ?? 0n;
+  // Network fees are paid in USDT from the wallet, so the kept balance also holds back a fee reserve.
+  const held = keep > 0n ? keep + (i.feeReserveAtomic ?? DEFAULT_FEE_RESERVE_ATOMIC) : 0n;
+  const convertible = i.balanceAtomic > held ? i.balanceAtomic - held : 0n;
+  if (convertible < minimum) return { action: "skip", code: "below_minimum", reason: `You asked monera to always keep ${usd(keep)} (plus about ${usd(held - keep)} for network fees). That leaves ${usd(convertible)} to convert, below the minimum of ${usd(minimum)}.` };
 
   if (!i.authorityReadable) return { action: "retry_later", code: "session_unverifiable", reason: "We couldn't check how much monera can still convert today. It will wait instead of guessing.", retryAfterMs: 60_000 };
   const reserve = i.feeReserveAtomic ?? DEFAULT_FEE_RESERVE_ATOMIC;
   const spendable = i.remainingAuthorityAtomic > reserve ? i.remainingAuthorityAtomic - reserve : 0n;
   if (spendable < minimum) return { action: "stop", code: "no_authority", reason: `monera has reached the maximum amount you allowed for this period (${usd(i.remainingAuthorityAtomic)} left, not enough for a conversion plus fees). It will not go over your limit.` };
 
-  let amount = i.balanceAtomic;
+  let amount = convertible;
   const caps: string[] = [];
+  if (held > 0n) caps.push(`the ${usd(keep)} you keep in your wallet`);
   if (amount > i.prefs.maxConvertAtomic) {
     amount = i.prefs.maxConvertAtomic;
     caps.push(`your maximum per conversion (${usd(i.prefs.maxConvertAtomic)})`);

@@ -59,7 +59,7 @@ export function CurrencyPicker({ current, prefs, onSaved }: { current: string; p
             setSaving(true);
             setErr(null);
             try {
-              await savePrefs({ corridorId: sel, rateFloor: prefs.rateFloor, autoConvert: prefs.autoConvert, minConvertAmount: prefs.minConvertAmount, maxConvertAmount: prefs.maxConvertAmount, allowPartial: prefs.allowPartial, notifyEmail: prefs.notifyEmail });
+              await savePrefs({ corridorId: sel, rateFloor: prefs.rateFloor, autoConvert: prefs.autoConvert, minConvertAmount: prefs.minConvertAmount, maxConvertAmount: prefs.maxConvertAmount, allowPartial: prefs.allowPartial, keepAmount: prefs.keepAmount, notifyEmail: prefs.notifyEmail });
               onSaved?.();
             } catch (e) {
               setErr(e instanceof Error ? e.message : String(e));

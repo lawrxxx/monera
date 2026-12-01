@@ -67,8 +67,12 @@ await page.waitForURL("**/automatic/limits");
 await page.getByRole("button", { name: "Review before turning on" }).click();
 await page.waitForSelector("text=Check before you turn it on", { timeout: 30000 });
 await page.waitForFunction(() => !document.body.innerText.includes("Checking…"), null, { timeout: 60000 }).catch(() => {});
-const costText = await page.locator("text=One-time setup fee").locator("..").innerText();
-check("grant priced by Altana relay", /CELO/.test(costText), costText.replace(/\s+/g, " ").slice(0, 200));
+const costText = await page.locator('section[aria-labelledby="fees"]').innerText();
+const reg = await page.getByTestId("registration-fee").innerText();
+check("grant priced by Altana relay", /CELO/.test(costText), costText.replace(/\s+/g, " ").slice(0, 300));
+const celo = Number(reg.replace(/[^\d.]/g, ""));
+check("registration fee is a sane CELO amount (not trillions)", /CELO$/.test(reg) && celo > 0 && celo < 100, reg);
+check("registration fee shown separately from the network fee", (await page.getByTestId("network-fee").count()) === 1);
 await page.screenshot({ path: `${OUT}/07-agent-review.png`, fullPage: true });
 
 // Settings + activity
