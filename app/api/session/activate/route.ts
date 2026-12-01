@@ -1,3 +1,4 @@
+import { rememberSession } from "@/lib/store/state-cookie";
 import { rateLimit } from "@/lib/security/ratelimit";
 import { z } from "zod";
 import { keyHashForSessionOrKey, keyIdForSessionOrKey } from "@altananetwork/sdk";
@@ -39,6 +40,7 @@ export async function POST(req: Request) {
     const txStatus = p.data.transactionHash ? await receiptStatus(p.data.transactionHash as `0x${string}`) : "pending";
     const active = { ...candidate, status: "active" as const, grantTxHash: p.data.transactionHash as `0x${string}` | undefined, activatedAt: new Date().toISOString(), lastVerifiedAt: new Date().toISOString(), expiry: chain.expiry && chain.expiry > 0 ? Math.min(chain.expiry, r.expiry) : r.expiry };
     await sessions.put(active);
+    await rememberSession(r.wallet, active);
     await sessions.setCurrent(r.wallet, r.id);
     await sessions.pushHistory(r.wallet, r.id);
     await transactions.put({ id: newId("tx"), wallet: r.wallet, kind: "session_grant", status: txStatus === "confirmed" ? "confirmed" : txStatus === "failed" ? "failed" : "pending", hash: active.grantTxHash, simulated: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });

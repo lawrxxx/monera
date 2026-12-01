@@ -5,6 +5,7 @@ import { localSessionSchema, restoreSessionRecord } from "@/lib/agent/restore";
 import { prefsSchema } from "@/lib/validation/prefs";
 import { preferences, sessions } from "@/lib/store/repo";
 import { json, serverError } from "@/lib/validation/http";
+import { rememberPrefs, rememberSession } from "@/lib/store/state-cookie";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -37,6 +38,9 @@ export async function POST(req: Request) {
         if (s.success) await restoreSessionRecord(a.wallet, s.data);
       }
     }
+    const [saved, cur] = await Promise.all([preferences.find(a.wallet), sessions.current(a.wallet)]);
+    if (saved) await rememberPrefs(a.wallet, saved);
+    if (cur?.status === "active") await rememberSession(a.wallet, cur);
     return json(await runAgent(a.wallet, trigger));
   } catch (e) {
     return serverError(e, "The agent run failed. Check activity for what happened before the error.");

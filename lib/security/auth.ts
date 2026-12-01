@@ -25,7 +25,8 @@ function cookieKey(): Buffer {
   return Buffer.from(hkdfSync("sha256", Buffer.from(s), Buffer.from("monera"), Buffer.from("monera-cookie-v1"), 32));
 }
 
-function sign(payload: string): string {
+/** HMAC over a payload with the server secret. Also signs monera's state cookie (lib/store/state-cookie.ts). */
+export function sign(payload: string): string {
   return createHmac("sha256", cookieKey()).update(payload).digest("base64url");
 }
 
@@ -154,5 +155,8 @@ export async function authedWallet(): Promise<Address | null> {
 export async function requireWallet(): Promise<{ wallet: Address } | { response: Response }> {
   const wallet = await authedWallet();
   if (!wallet) return { response: Response.json({ error: "Sign in with your wallet passkey first." }, { status: 401 }) };
+  // Server storage isn't shared between instances: put back what this one lost from the signed state cookie.
+  const { hydrateFromStateCookie } = await import("@/lib/store/state-cookie");
+  await hydrateFromStateCookie(wallet).catch((e) => console.error("[monera] state hydrate", e instanceof Error ? e.message : e));
   return { wallet };
 }

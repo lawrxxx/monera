@@ -1,3 +1,4 @@
+import { rememberPrefs } from "@/lib/store/state-cookie";
 import { rateLimit } from "@/lib/security/ratelimit";
 import { requireWallet } from "@/lib/security/auth";
 import { audit, preferences } from "@/lib/store/repo";
@@ -19,6 +20,7 @@ export async function PUT(req: Request) {
   if ("response" in p) return p.response;
   try {
     await preferences.put({ wallet: a.wallet, ...p.data, updatedAt: new Date().toISOString() });
+    await rememberPrefs(a.wallet, await preferences.get(a.wallet));
     await audit.log({ wallet: a.wallet, actor: "user", action: "preferences_updated", detail: JSON.stringify(p.data) });
     return json(await preferences.get(a.wallet));
   } catch (e) {
