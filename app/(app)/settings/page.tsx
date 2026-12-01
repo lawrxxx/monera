@@ -29,37 +29,37 @@ function SettingsInner({ v }: { v: WalletView }) {
   return (
     <>
       <PageHeader eyebrow="Settings" title="Settings" />
-      <div className="grid gap-12 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-12 lg:grid-cols-2 [&>section]:min-w-0">
         <section>
           <SectionTitle>Preferred currency</SectionTitle>
           <CurrencyPicker current={v.prefs.corridorId} prefs={p} onSaved={async () => { await refresh(); setMsg({ ok: true, text: "Preferred currency saved." }); }} />
         </section>
 
         <section>
-          <SectionTitle>Conversion preferences</SectionTitle>
+          <SectionTitle>When monera converts for you</SectionTitle>
           <div className="space-y-6 border-t rule pt-5">
-            <Toggle label="Convert new payments automatically" help="Only works while automatic conversion is turned on. When off, new USDT waits until you convert it." checked={p.autoConvert} onChange={(x) => setP({ ...p, autoConvert: x })} />
+            <Toggle label="Convert money I receive automatically" help="When this is off, the USDT you receive stays as it is until you convert it yourself." checked={p.autoConvert} onChange={(x) => setP({ ...p, autoConvert: x })} />
             <div>
-              <Label htmlFor="floor">Minimum exchange rate ({sym} per USDT)</Label>
+              <Label htmlFor="floor">Lowest rate I accept ({sym} for 1 USDT)</Label>
               <Input id="floor" className="mt-1.5" inputMode="decimal" placeholder="No minimum" value={p.rateFloor} onChange={(e) => setP({ ...p, rateFloor: e.target.value.trim() })} />
-              <p className="mt-1.5 text-xs text-ink-muted">If the confirmed rate is lower, monera waits instead of converting.</p>
+              <p className="mt-1.5 text-xs text-ink-muted">If the rate is lower, monera waits and tries again later.</p>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <Label htmlFor="min">Minimum per conversion (USDT)</Label>
+                <Label htmlFor="min">Only convert once I have at least (USDT)</Label>
                 <Input id="min" className="mt-1.5" inputMode="decimal" value={p.minConvertAmount} onChange={(e) => setP({ ...p, minConvertAmount: e.target.value.trim() })} />
               </div>
               <div>
-                <Label htmlFor="max">Maximum per conversion (USDT)</Label>
+                <Label htmlFor="max">Convert at most this much at a time (USDT)</Label>
                 <Input id="max" className="mt-1.5" inputMode="decimal" value={p.maxConvertAmount} onChange={(e) => setP({ ...p, maxConvertAmount: e.target.value.trim() })} />
               </div>
             </div>
             <div>
-              <Label htmlFor="keep">Always keep in your wallet (USDT)</Label>
+              <Label htmlFor="keep">Always leave this much in my wallet (USDT)</Label>
               <Input id="keep" className="mt-1.5" inputMode="decimal" value={p.keepAmount ?? "0"} onChange={(e) => setP({ ...p, keepAmount: e.target.value.trim() })} />
-              <p className="mt-1.5 text-xs text-ink-muted">Automatic conversion never converts this part, and leaves a little more for network fees.</p>
+              <p className="mt-1.5 text-xs text-ink-muted">monera never touches this amount. It also leaves a few cents for fees.</p>
             </div>
-            <Toggle label="Allow partial conversions" help="If only part of your balance can be exchanged right now, convert that part and the rest later." checked={p.allowPartial} onChange={(x) => setP({ ...p, allowPartial: x })} />
+            <Toggle label="Convert part of it if needed" help="If only some of your money can be exchanged right now, monera converts that part now and the rest later." checked={p.allowPartial} onChange={(x) => setP({ ...p, allowPartial: x })} />
             <Button disabled={saving} onClick={async () => {
               setSaving(true); setMsg(null);
               try { await savePrefs({ corridorId: p.corridorId, rateFloor: p.rateFloor, autoConvert: p.autoConvert, minConvertAmount: p.minConvertAmount, maxConvertAmount: p.maxConvertAmount, allowPartial: p.allowPartial, keepAmount: p.keepAmount, notifyEmail: p.notifyEmail }); await refresh(); setMsg({ ok: true, text: "Preferences saved." }); }
@@ -67,7 +67,7 @@ function SettingsInner({ v }: { v: WalletView }) {
               finally { setSaving(false); }
             }}>{saving ? "Saving…" : "Save preferences"}</Button>
             {msg && <Notice tone={msg.ok ? "ok" : "danger"}>{msg.text}</Notice>}
-            <p className="text-xs text-ink-muted">The maximum amount and how long automatic conversion stays on are set when you <Link href="/automatic" className="text-petrol underline underline-offset-4">turn it on</Link>.</p>
+            <p className="text-xs text-ink-muted">Your total limit per day and the end date are set when you <Link href="/automatic" className="text-petrol underline underline-offset-4">turn it on</Link>.</p>
           </div>
         </section>
 
