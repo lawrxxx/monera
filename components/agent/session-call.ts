@@ -32,3 +32,9 @@ export function rememberPaused(wallet: string, paused: boolean) {
   const local = loadLocalSession(wallet);
   if (local) saveLocalSession(wallet, { ...local, paused });
 }
+
+/** Body for an agent run: carries this browser's saved settings and the permission's public copy, so any server instance can run it. */
+export function runBody(wallet: string, trigger: "auto" | "manual"): string {
+  const prefs = loadLocalPrefs(wallet);
+  return JSON.stringify({ trigger, prefs: prefs ? prefsBody(prefs) : undefined, session: loadLocalSession(wallet) ?? undefined });
+}
