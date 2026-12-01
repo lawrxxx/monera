@@ -57,7 +57,7 @@ export async function POST(req: Request) {
       paused: false,
     });
     await audit.log({ wallet: a.wallet, actor: "user", action: "session_prepared", detail: `${id} cap ${cap} per ${p.data.period}, expiry ${expiry}` });
-    return json({ sessionId: id, keyNonce, spendCapAtomic: cap.toString(), spendPeriod: p.data.period, x402BudgetAtomic: x402.toString(), createdAt: new Date().toISOString(), sessionAddress: identity.address, sessionPublicKey: identity.publicKey, permissions, expiry, feeToken: USDT_CELO, x402Tokens: [USDT_CELO], targets: AGENT_ALLOWED_TARGETS });
+    return json({ sessionId: id, keyNonce, spendCapAtomic: cap.toString(), spendPeriod: p.data.period, x402BudgetAtomic: x402.toString(), createdAt: new Date().toISOString(), sessionAddress: identity.address, sessionPublicKey: identity.publicKey, permissions, expiry, feeToken: USDT_CELO, x402Tokens: x402 > 0n ? [USDT_CELO] : [], targets: AGENT_ALLOWED_TARGETS });
   } catch (e) {
     return serverError(e, "Could not prepare the agent session.");
   }

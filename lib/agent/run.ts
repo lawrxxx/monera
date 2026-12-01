@@ -246,7 +246,7 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
   // Paid verification over x402, when the service is configured on this deployment.
   let r = record;
   if (merchantConfigured().ok) {
-    const out = await payForService(r, `${appUrl()}${SERVICE_PATH}`, { kind: "pre_trade", wallet, sellToken: USDT_CELO, buyToken: corridor.tokenAddress, reactor: TEXTILE_CELO.limitOrderReactor });
+    const out = await payForService(r, `${appUrl()}${SERVICE_PATH}`, { kind: "pre_trade", wallet, sellToken: USDT_CELO, buyToken: corridor.tokenAddress, reactor: TEXTILE_CELO.limitOrderReactor }, task.id);
     r = (await sessions.get(r.id)) ?? r;
     if (out.ok) {
       const verdict = (out.body as { verdict?: string })?.verdict;
