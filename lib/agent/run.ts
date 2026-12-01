@@ -77,9 +77,10 @@ export async function scanIncoming(wallet: Address, localToken?: { address: Addr
             await recordConversion(wallet, l.hash, r).catch((e) => console.error("[monera] record conversion", e instanceof Error ? e.message : e));
           }
         }
-        await transactions.put({ id: newId("tx"), wallet, kind: t.kind, status: "confirmed", hash: l.hash, token: t.address, amountAtomic: l.value.toString(), counterparty: l.from, note: fromConversion ? "conversion proceeds" : undefined, simulated: false, createdAt: nowIso(), updatedAt: nowIso() });
+        const at = await publicClient().getBlock({ blockNumber: l.blockNumber }).then((b) => new Date(Number(b.timestamp) * 1000).toISOString()).catch(() => nowIso());
+        await transactions.put({ id: newId("tx"), wallet, kind: t.kind, status: "confirmed", hash: l.hash, token: t.address, amountAtomic: l.value.toString(), counterparty: l.from, note: fromConversion ? "conversion proceeds" : undefined, simulated: false, createdAt: at, updatedAt: at });
         if (!fromConversion) {
-          await activity.log({ wallet, kind: "funds_received", title: `Payment received: ${amount} ${t.symbol}`, detail: `Confirmed on the Celo network. Sent from ${l.from}.`, txHash: l.hash, simulated: false });
+          await activity.log({ wallet, kind: "funds_received", title: `Payment received: ${amount} ${t.symbol}`, detail: `Confirmed on the Celo network. Sent from ${l.from}.`, txHash: l.hash, simulated: false, at });
         }
       }
       if (b === latest) await cursors.set(wallet, t.address, "fwd", latest);

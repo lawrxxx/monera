@@ -85,11 +85,13 @@ export async function recordConversion(
     await transactions.seen(wallet, `conversion:${lc(hash)}`);
     return existing;
   }
+  // Date everything by the block, not by when this server noticed it.
+  const blockAt = await publicClient().getBlock({ blockNumber: r.blockNumber }).then((b) => new Date(Number(b.timestamp) * 1000).toISOString()).catch(() => null);
   let base: ConversionTask;
   if (existing && lc(existing.wallet) === lc(wallet)) base = existing;
   else {
     // Rebuilt from the chain: date it by its block, not by when this server noticed it.
-    const ts = await publicClient().getBlock({ blockNumber: r.blockNumber }).then((b) => new Date(Number(b.timestamp) * 1000).toISOString()).catch(() => new Date().toISOString());
+    const ts = blockAt ?? new Date().toISOString();
     base = { id: newId("cv"), wallet, corridorId: corridor?.id ?? "unknown", sellToken: USDT_CELO, buyToken: r.buyToken, sellAtomic: r.spentAtomic.toString(), status: "pending_confirmation", attempts: 1, simulated: false, createdAt: ts, updatedAt: ts };
   }
   const task: ConversionTask = {
@@ -105,9 +107,9 @@ export async function recordConversion(
   if (base.status !== "settled" || !existing) await tasks.put(task);
   // Side effects once per hash, whichever server or path sees it first.
   if (await transactions.seen(wallet, `conversion:${lc(hash)}`)) {
-    await transactions.put({ id: newId("tx"), wallet, kind: "swap", status: "confirmed", hash, token: USDT_CELO, amountAtomic: r.spentAtomic.toString(), simulated: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+    await transactions.put({ id: newId("tx"), wallet, kind: "swap", status: "confirmed", hash, token: USDT_CELO, amountAtomic: r.spentAtomic.toString(), simulated: false, createdAt: blockAt ?? new Date().toISOString(), updatedAt: blockAt ?? new Date().toISOString() });
     const sym = corridor?.tokenSymbol ?? "local stablecoin";
-    await activity.log({ wallet, kind: "conversion_executed", title: `Conversion completed: ${(Number(r.spentAtomic) / 1e6).toFixed(2)} USDT to ${(Number(r.receivedAtomic) / 10 ** decimals).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${sym}`, detail: `Confirmed on Celo. Network fee ${(Number(r.networkFeeAtomic) / 1e6).toFixed(4)} USDT.`, txHash: hash, simulated: false });
+    await activity.log({ wallet, kind: "conversion_executed", title: `Conversion completed: ${(Number(r.spentAtomic) / 1e6).toFixed(2)} USDT to ${(Number(r.receivedAtomic) / 10 ** decimals).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${sym}`, detail: `Confirmed on Celo. Network fee ${(Number(r.networkFeeAtomic) / 1e6).toFixed(4)} USDT.`, txHash: hash, simulated: false, ...(blockAt ? { at: blockAt } : {}) });
     const rfqId = hint?.rfqId ?? base.rfqId;
     if (rfqId) await submitRfq(rfqId, hash, hint?.claimToken ?? base.claimToken).catch(() => undefined);
   }

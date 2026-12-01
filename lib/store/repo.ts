@@ -89,7 +89,7 @@ export const transactions = {
   list: async (a: Address, n = 50) => {
     const ids = await kv().lrange<string>(`txs:${w(a)}`, 0, n - 1);
     const out = await Promise.all(ids.map((id) => transactions.get(id)));
-    return out.filter((t): t is TransactionRecord => Boolean(t));
+    return out.filter((t): t is TransactionRecord => Boolean(t)).sort((x, y) => (y.createdAt > x.createdAt ? 1 : y.createdAt < x.createdAt ? -1 : 0));
   },
   /** Dedupe key for incoming transfers (txHash:logIndex). */
   seen: (a: Address, key: string) => kv().setNX(`seen:${w(a)}:${key}`, 1, 60 * 60 * 24 * 90),
@@ -101,7 +101,8 @@ export const activity = {
     await kv().lpush(`activity:${w(e.wallet)}`, ev, 500);
     return ev;
   },
-  list: (a: Address, n = 100) => kv().lrange<ActivityEvent>(`activity:${w(a)}`, 0, n - 1),
+  /** Newest first by when it happened (history rebuilt from the chain carries its block time). */
+  list: async (a: Address, n = 100) => (await kv().lrange<ActivityEvent>(`activity:${w(a)}`, 0, 499)).sort((x, y) => (y.at > x.at ? 1 : y.at < x.at ? -1 : 0)).slice(0, n),
 };
 
 export const audit = {
