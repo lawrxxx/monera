@@ -2,7 +2,6 @@ import "server-only";
 import { decodeEventLog, erc20Abi, type Address, type Hex } from "viem";
 import { altana, liveSession, remainingAuthority, sessionOnChain } from "@/lib/altana/server";
 import { CELO_CHAIN_ID, TEXTILE_CELO, USDT_CELO, USDT_DECIMALS } from "@/lib/config/chain";
-import { appUrl } from "@/lib/config/app";
 import { getCorridor } from "@/lib/corridors/registry";
 import { checkCorridor } from "@/lib/corridors/live";
 import { erc20Allowance, erc20Balance, incomingTransfers, LOG_CHUNK, publicClient, receiptStatus } from "@/lib/blockchain/client";
@@ -12,8 +11,6 @@ import { readConversion, recordConversion } from "@/lib/conversion/reconcile";
 import { activity, audit, cursors, newId, preferences, sessions, tasks, transactions, withWalletLock } from "@/lib/store/repo";
 import { evaluateQuote, onNoQuote, planConversion, DEFAULT_MAX_ATTEMPTS, type Decision, type Prefs } from "./decide";
 import { buildApprovalReset, checkApproval, checkSwap } from "./validate";
-import { merchantConfigured, SERVICE_PATH } from "@/lib/x402/merchant";
-import { payForService } from "@/lib/x402/buyer";
 import type { AgentSessionRecord } from "@/types/session";
 import type { ConversionTask } from "@/types/transaction";
 import type { ReceivingPreferences } from "@/types/wallet";
@@ -243,22 +240,7 @@ async function runLocked(wallet: Address, trigger: "auto" | "manual"): Promise<R
   const task: ConversionTask = { id: newId("cv"), wallet, corridorId: corridor.id, sellToken: USDT_CELO, buyToken: corridor.tokenAddress, sellAtomic: plan.amountAtomic!.toString(), status: "evaluating", attempts: 0, simulated: false, createdAt: nowIso(), updatedAt: nowIso() };
   await tasks.put(task);
 
-  // Paid verification over x402, when the service is configured on this deployment.
-  let r = record;
-  if (merchantConfigured().ok) {
-    const out = await payForService(r, `${appUrl()}${SERVICE_PATH}`, { kind: "pre_trade", wallet, sellToken: USDT_CELO, buyToken: corridor.tokenAddress, reactor: TEXTILE_CELO.limitOrderReactor }, task.id);
-    r = (await sessions.get(r.id)) ?? r;
-    if (out.ok) {
-      const verdict = (out.body as { verdict?: string })?.verdict;
-      await activity.log({ wallet, kind: "x402_payment", title: `Safety check paid: ${(Number(out.amountAtomic) / 1e6).toFixed(2)} USDT`, detail: verdict === "pass" ? "The exchange contracts and tokens were checked and look correct." : "The safety check found a problem.", txHash: out.settlementTx, simulated: false });
-      if (verdict !== "pass") {
-        await tasks.put({ ...task, status: "rejected", error: "The safety check did not pass." });
-        return { outcome: "rejected", reason: "The safety check found a problem, so monera did not convert. Your funds are safe.", taskId: task.id };
-      }
-    } else {
-      await activity.log({ wallet, kind: "x402_refused", title: out.refused ? "Safety check not purchased" : "Safety check payment failed", detail: `${out.reason} monera still runs its own checks before converting.`, simulated: false });
-    }
-  }
+  const r = record;
 
   let amount = plan.amountAtomic!;
   for (let attempt = 1; attempt <= DEFAULT_MAX_ATTEMPTS; attempt++) {

@@ -94,7 +94,6 @@ function OnView({ v }: { v: WalletView }) {
   const { stored, refresh } = useWallet();
   const [busy, setBusy] = useState<null | "stop" | "pause">(null);
   const [msg, setMsg] = useState<{ tone: "ok" | "danger" | "info"; text: string; hash?: string } | null>(null);
-  const x402Left = BigInt(s.x402BudgetAtomic) - BigInt(s.x402SpentAtomic);
   const [askResume, setAskResume] = useState(false);
 
   async function togglePause() {
@@ -147,7 +146,6 @@ function OnView({ v }: { v: WalletView }) {
           <Item k="Partial conversions" v={v.prefs.allowPartial ? "Allowed" : "Not allowed"} enforced="monera" />
           <Item k="Tokens it can use" v="USDT only, and only to allow an exchange" note="It can't send your USDT or any other token to anyone." enforced="wallet" />
           <Item k="Approved services and contracts" v={<span className="flex flex-col items-end gap-1">{s.allowedTargets.map((t) => <span key={t.to} className="text-right"><span className="text-ink-muted">{friendlyTarget(t.label)}</span> <AddressLink address={t.to} /></span>)}</span>} note="Anything else is refused by your wallet." enforced="wallet" />
-          {v.services.verification && <Item k="Extra transaction checks" v={`${fmtUnits(x402Left > 0n ? x402Left.toString() : "0", 6)} of ${fmtUnits(s.x402BudgetAtomic, 6)} USDT left`} note="Small paid checks before converting." enforced="monera" />}
           <Item k="Expires" v={new Date(s.expiry * 1000).toLocaleString()} enforced="wallet" />
           <Item k="Set up on" v={<TxLink hash={s.grantTxHash} label="View on Celoscan" />} />
         </dl>
@@ -233,7 +231,7 @@ function TechDetails({ v }: { v: WalletView }) {
       <div className="mt-3 space-y-2">
         <p>Your wallet is an Altana smart wallet on Celo, secured by your passkey. monera has a separate session key with an on-chain spending limit, an allowlist of contracts and an expiry, enforced by your wallet&apos;s contract.</p>
         <p>Exchange rates and settlement come from Textile FX (RFQ). The minimum rate and per-conversion amounts are checked by monera before signing; they are not on-chain rules.</p>
-        <p>Paid safety checks use x402. Their budget is checked by monera and the Altana SDK before signing; your wallet contract does not see or limit them.</p>
+        
         <div className="break-all font-mono text-xs">
           <p>session key address: {s.sessionAddress}</p>
           <p>account key hash: {s.keyHash}</p>

@@ -110,7 +110,6 @@ function SettingsInner({ v }: { v: WalletView }) {
               <p>Wallet: Altana smart agentic wallet (EIP-7702) on Celo, chain 42220. Admin key: WebAuthn P-256 passkey.</p>
               <p>Exchange: Textile FX RFQ v2, settled by Textile&apos;s LimitOrderReactor on Celo.</p>
               <p>Automatic conversion: an Altana session key with on-chain spend limit, contract allowlist and expiry.</p>
-              <p>Safety checks: x402 payments (EIP-3009 on USDT, settled by Celo’s hosted facilitator). Status: {v.services.verification ? "available" : "not configured on this site"}.</p>
               <p>Storage: {v.storage.durable ? "durable" : "not durable (no Redis connected)"} · Textile access: {v.services.textilePartnerKey ? "partner key" : "keyless"}.</p>
             </div>
           </details>

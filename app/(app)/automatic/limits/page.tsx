@@ -55,7 +55,7 @@ function Form({ v }: { v: WalletView }) {
   const [min, setMin] = useState(v.prefs.minConvertAmount);
   const [max, setMax] = useState(v.prefs.maxConvertAmount);
   const [partial, setPartial] = useState(v.prefs.allowPartial);
-  const [budget, setBudget] = useState(v.services.verification ? "0.10" : "0");
+  const budget = "0"; // paid x402 checks aren't part of automatic conversion
   const [stage, setStage] = useState<"form" | "review" | "signing" | "verifying">("form");
   const [prep, setPrep] = useState<PreparedSession | null>(null);
   const [cost, setCost] = useState<{ lines: QuoteLine[]; balances: QuoteLine[] } | null>(null);
@@ -69,7 +69,7 @@ function Form({ v }: { v: WalletView }) {
 
   async function review() {
     setErr(null);
-    const problem = checkInputs({ floor, min, max, cap, budget: v.services.verification ? budget : "0" });
+    const problem = checkInputs({ floor, min, max, cap, budget: "0" });
     if (problem) return setErr(problem);
     try {
       await savePrefs({ corridorId: v.prefs.corridorId, rateFloor: floor.trim(), autoConvert: true, minConvertAmount: min, maxConvertAmount: max, allowPartial: partial, notifyEmail: v.prefs.notifyEmail });
@@ -156,7 +156,6 @@ function Form({ v }: { v: WalletView }) {
           <Row k="Partial conversions" v={partial ? "Allowed" : "Not allowed"} note={partial ? "If only part can be exchanged, that part is converted now and the rest later." : "monera waits until the full amount can be exchanged."} />
           <Row k="Automatic conversion expires" v={expires} note={`After ${duration}. You can stop it sooner.`} />
           <Row k="The most your wallet lets monera convert" v={`${cap} USDT per ${period}`} note="Your wallet itself refuses anything above this. Network fees count toward it." badge />
-          {v.services.verification && <Row k="Extra transaction checks" v={`Up to ${budget || "0"} USDT in total`} note="Small paid checks before converting. monera keeps track of this budget." />}
         </dl>
 
         <div className="mt-8 grid gap-8 sm:grid-cols-2">
@@ -254,14 +253,6 @@ function Form({ v }: { v: WalletView }) {
         </div>
       </section>
 
-      {v.services.verification && (
-        <section aria-labelledby="checks" className="mt-12 space-y-8 border-t rule pt-10">
-          <h2 id="checks" className="text-lg font-semibold text-petrol">Extra transaction checks</h2>
-          <Field id="budget" label="The most monera can spend on extra checks, in total" help="Before converting, monera can pay a small fee (0.01 USDT) for an independent check of the exchange contracts and tokens. Set 0 to skip these checks." unit="USDT">
-            <Input id="budget" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value.trim())} />
-          </Field>
-        </section>
-      )}
 
       <section aria-labelledby="control" className="mt-12 border-t rule pt-10">
         <h2 id="control" className="text-lg font-semibold text-petrol">You stay in control</h2>
